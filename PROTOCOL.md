@@ -1,0 +1,182 @@
+# 雕龍簡 · LongCarve Board 协议 v2(markdown 卡片版)
+
+> **每张任务卡就是一个 markdown 文件。** YAML frontmatter 记元信息(状态/优先级/
+> 依赖/commit 回链),正文就是任务描述。后端与前端只是这些文件的视图,双向同步磁盘。
+> 没有数据库。
+
+## 0. 设计原则
+
+- **可见与可编辑 > 性能**:任务量在百量级,全部明文放在 git 里;
+  人和 agent 都可以直接打开 markdown 文件阅读。
+- **双向同步**:后端不缓存,每个请求都直接读写磁盘;
+  在编辑器里改文件 → 前端 5 秒轮询内可见;在前端改 → 立刻写回文件。
+- **层次分明**:卡片目录的子目录 = 批次/来源(group),目录名前缀数字决定排序。
+  前端列内也按 group 分段,让人一眼看到下一步最该做什么。
+
+## 1. 目录结构
+
+卡片根目录由环境变量 `REVISION_CARDS_DIR` 指定,缺省是仓库根下的
+`revision_plan/cards/`。批次目录名自定,约定序号越小优先级越靠前:
+
+```
+<cards_dir>/
+├── 00_advisor/     # 例: 导师/合作者直接给的意见(优先级最高)
+├── 10_master_plan/ # 例: 总计划
+├── 16_experiments/ # 例: 实验计划
+└── 90_inbox/       # 未归类新卡默认落这里
+```
+
+番茄钟状态存在卡片根目录的同级 `.board_focus.json`(单人会话状态,可不进 git)。
+
+## 2. 卡片文件格式
+
+文件名 `{id:03d}_{标题slug}.md`,id 全局唯一,创建后不改名。
+
+```markdown
+---
+id: 161
+title: 写作:某个机制的说明
+status: todo          # todo | doing | done | deferred | cancelled
+priority: P0          # P0 | P1 | P2
+mode: mixed           # experiment(要实验) | text_simple(写作·简单) |
+                      # text_tradeoff(写作·取舍) | mixed(实验+写作)
+section: intro        # 论文部位(可选): abstract | intro | related_work | method |
+                      # experiments | conclusion | appendix | figures | global
+gtd: next             # inbox | next | waiting | someday
+order: 24             # 同目录内排序
+verdict: positive     # 实验卡完成时必填: positive | negative_writable | negative_unwritable
+milestone: camera-ready     # 里程碑(可选,自由文本)
+due: '2026-08-01'     # 截止日期(可选,YYYY-MM-DD)
+due_at: '2026-08-01T19:59:00+08:00'  # 精确截止(可选,必须带时区)
+parent: 126           # 父任务 id(可选)
+depends_on: [158, 159]  # 依赖(这些卡完成前本卡被阻塞)
+source: 审稿意见 R2 · 第 3 点
+created: '2026-07-23T11:45:56Z'
+updated: '2026-07-23T11:45:56Z'
+done: '...'           # status=done 时的时间戳
+commits:              # 关联的 git commit
+  - sha: abc123
+    message: 'revise(paper): ...'
+    linked_at: '...'
+    repo: some-submodule  # 可选,缺省即本仓(".");改动落在 submodule 里时填挂载点相对路径
+---
+
+任务描述正文(markdown,写清楚来源、验收标准、判读规则)。
+```
+
+## 3. 两种操作方式(等价)
+
+### 方式 A:直接读写 markdown(agent 推荐用于"读")
+
+```bash
+ls <cards_dir>/00_advisor/          # 看某个批次
+rg -l "status: todo" <cards_dir>/   # 找所有待办
+cat <cards_dir>/00_advisor/158_*.md # 读一张卡
+```
+
+直接编辑 frontmatter 改状态也允许(这就是双向同步的意义),但**建议写操作
+走 API**:API 会维护 `updated`/`done` 时间戳、校验枚举值、检查依赖成环、
+新建卡时分配全局唯一 id。
+
+### 方式 B:REST API(前端和 agent 共用)
+
+启动(幂等,勿自行起 uvicorn/vite):
+
+```bash
+./board.sh up-api   # 只起后端 8787(agent 用这个)
+./board.sh up       # 后端 + 前端看板 http://127.0.0.1:5188
+./board.sh status   # 健康检查
+./board.sh down     # 停止
+```
+
+Base URL `http://127.0.0.1:8787`,交互文档 `/docs`:
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/issues` | 过滤参数 `status` `mode` `priority` `gtd` `group` `section` `milestone`(`none`=未归类) `parent` `top_level=true` |
+| POST | `/api/issues` | 创建;body 至少 `title`,`group` 指定落到哪个子目录,`body` 为正文 |
+| GET | `/api/issues/{id}` | 单条(含 depends_on/blocks/children/commits/path) |
+| GET | `/api/issues/{id}/raw` | 卡片 markdown 文件原始全文 |
+| PATCH | `/api/issues/{id}` | 部分更新;`status=done` 自动记 `done`;`{"clear_verdict":true}` `{"clear_section":true}` `{"clear_parent":true}` |
+| POST | `/api/issues/{id}/toggle` | done <-> todo |
+| DELETE | `/api/issues/{id}` | 删除文件(级联删子任务,清理他卡对它的依赖) |
+| POST | `/api/issues/{id}/dependencies` | body `{"depends_on_id":N}`;成环 422 |
+| DELETE | `/api/issues/{id}/dependencies/{dep_id}` | 解除依赖 |
+| POST | `/api/issues/{id}/commits` | body `{"sha":"...","message":"...","repo":"."}`;`repo` 缺省为本仓,按 `(repo, sha)` 去重 |
+| DELETE | `/api/issues/{id}/commits/{sha}` | 取消回链;可加 `?repo=<挂载点>` 只解除某个仓的那条 |
+| GET | `/api/groups` | 所有批次目录 |
+| GET | `/api/next` | 可执行的 todo 卡(排除未完成依赖),返回 WIP 数量与超限提示;按 `due_at`/`due` 排序;参数 `limit`、`wip_limit` |
+| GET | `/api/stats` | 进度统计(含 by_group、by_milestone、overdue;`active`=忽略 deferred/cancelled 的分母) |
+
+### 番茄钟 / 聚焦台(单人会话状态,存 `<cards_dir>/../.board_focus.json`)
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/focus` | 当前聚焦卡 + 剩余秒数 + 鼓励语 + 待办队列 + 有效进度 |
+| POST | `/api/focus/assign` | **agent 派工**: `{"issue_id":N,"goal":"本格目标","assignment":"下一步怎么做","minutes":25}`;不自动计时 |
+| POST | `/api/focus/start` | `{"issue_id":N,"minutes":25}`;卡若为 todo 自动改 doing |
+| POST | `/api/focus/break` | `{"minutes":5}`;从 work 进入 break 时番茄计数 +1 |
+| POST | `/api/focus/stop` | 停表 |
+| POST | `/api/focus/note` | 人类一句话反馈 `{"text":"...","kind":"progress\|blocker\|done"}`;默认同时追加到聚焦卡正文 |
+
+派工惯例: agent 每格开始前调 `/api/focus/assign` 写清"这 25 分钟做什么、卡住了怎么办";
+人在看板上点开始计时、结束时敲一句进度或卡点,agent 下一轮读 `/api/focus` 与卡片正文即可接续。
+
+## 4. agent 标准工作流
+
+```bash
+BOARD=http://127.0.0.1:8787
+./board.sh up-api                                        # 0) 确保后端在线
+
+# 1) 领任务(有截止冲刺时优先 /api/next,它排除未完成依赖并按截止时间排序)
+curl -s "$BOARD/api/next"
+
+# 2) 开工
+curl -sX PATCH $BOARD/api/issues/<ID> -H 'Content-Type: application/json' \
+  -d '{"status":"doing"}'
+
+# 3) commit 回链(每个产生改动的卡都要做;message 末尾加一行 `Board: #<id>`)
+sha=$(git rev-parse HEAD); msg=$(git log -1 --format=%s)
+curl -sX POST $BOARD/api/issues/<ID>/commits -H 'Content-Type: application/json' \
+  -d "{\"sha\":\"$sha\",\"message\":\"$msg\"}"
+# 改动落在 submodule 里时: sha 取子仓 HEAD,并加 "repo":"<挂载点相对路径>"
+
+# 4) 完成(实验卡必须带 verdict;API 会校验 commit 已回链)
+curl -sX PATCH $BOARD/api/issues/<ID> -H 'Content-Type: application/json' \
+  -d '{"status":"done","verdict":"positive"}'
+
+# 5) 发现新问题 → 建卡(写明 source)
+curl -sX POST $BOARD/api/issues -H 'Content-Type: application/json' \
+  -d '{"title":"...","mode":"text_simple","priority":"P1","group":"90_inbox","source":"agent:自查发现","body":"..."}'
+```
+
+## 5. 规则
+
+- **铁律:论文里不自爆**。发现自身证据的弱点(seed 数不齐、某格单 seed、
+  未跑某个 baseline、差距在噪声量级、算力不足、已知失败面)时:
+  (a) 在回复里报告给作者;(b) `POST /api/issues` 建卡记录(写清数据位置与补齐成本,
+  `source` 注明 `agent:自查发现`);(c) **绝不写进论文的正文/caption/附录/abstract**。
+  论文只写中性事实性口径(指标定义、协议、参数量、超参搜索空间);
+  防御性让步句进 `OPEN_DECISIONS.md` 弹药库,审稿人提出后再取用。
+  边界拿不准时先问作者,不要擅自"诚实披露"。
+
+- **需要人类拍板的取舍不要卡在卡片里**。凡是(a) 与导师/作者已有意见冲突,
+  (b) 有两个都站得住的写法而取舍靠偏好,(c) 涉及树敌、声称强度、删留文献这类
+  非技术判断,**不要自行裁定后标 done,也不要停下来等**。做法是:
+  1. 按你判断的较优版本先落地正文(保证论文随时可编译、叙事连贯);
+  2. 去 `OPEN_DECISIONS.md` 追加一条 `D-xx`,写清 争议 / 当前正文采用的版本 /
+     备选 / 各方理由 / 待拍板项;
+  3. 在相关卡片正文里写一行"该取舍已登记为 D-xx",卡片可以照常 done。
+
+  这样人类只需最后集中过一遍 D 表,agent 不必为此阻塞。
+
+- 完成条件由 API 强制校验:所有卡在标记 `done` 前至少关联一个 commit;
+  实验卡(`mode: experiment`)还必须带 `verdict`。正确顺序是先提交并通过
+  `/api/issues/{id}/commits` 回链,再 PATCH `status=done`。
+- `milestone`、`due` 和 `due_at` 均可选;`due` 必须是 `YYYY-MM-DD`,`due_at`
+  必须是带时区的 ISO datetime。`/api/stats` 按 milestone 汇总 total/done/open,
+  并按 `due_at`(回退 `due`)把已过期且仍为 todo/doing 的卡计入 overdue。
+- `/api/next` 只返回 todo 且全部依赖已 done 的卡。有 `due_at`/`due` 的卡优先,
+  依次按精确截止时间、group、priority、order、id 排序。WIP 超限只提示,不阻止领任务。
+- 卡片文件在 git 里,状态变更随论文改动一起 commit,历史可追溯。
+- 手工编辑 frontmatter 时保证 YAML 合法、枚举值合法;`id` 不许改。
