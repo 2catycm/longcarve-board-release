@@ -49,6 +49,7 @@ export const api = {
     }).then(json),
   unlinkCommit: (id, sha) =>
     fetch(`/api/issues/${id}/commits/${encodeURIComponent(sha)}`, { method: 'DELETE' }).then(json),
+  board: () => fetch('/api/board').then(json),
   groups: () => fetch('/api/groups').then(json),
   next: (params = {}) => {
     const q = new URLSearchParams(params)

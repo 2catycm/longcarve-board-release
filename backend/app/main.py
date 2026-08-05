@@ -19,6 +19,7 @@ from . import focus, store
 from .store import (
     VALID_GTD,
     VALID_MODES,
+    VALID_ORIGIN,
     VALID_PRIORITY,
     VALID_SECTION,
     VALID_STATUS,
@@ -52,6 +53,7 @@ class IssueIn(BaseModel):
     due_at: str | None = None
     section: str | None = None  # 论文部位: intro/method/experiments...
     parent: int | None = None
+    origin: str | None = None  # 来源类型, 见 store.VALID_ORIGIN
     source: str = ""
     group: str | None = None  # cards/ 下的子目录,决定层次归属
 
@@ -76,6 +78,8 @@ class IssuePatch(BaseModel):
     clear_section: bool = False
     parent: int | None = None
     clear_parent: bool = False
+    origin: str | None = None
+    clear_origin: bool = False
     source: str | None = None
 
 
@@ -211,6 +215,7 @@ def create_issue(body: IssueIn) -> dict:
     _validate("verdict", body.verdict, VALID_VERDICT)
     _validate("section", body.section, VALID_SECTION)
     _validate("gtd", body.gtd, VALID_GTD)
+    _validate("origin", body.origin, VALID_ORIGIN)
     _validate_due(body.due)
     _validate_due_at(body.due_at)
     if body.milestone is not None and not body.milestone.strip():
@@ -236,6 +241,7 @@ def create_issue(body: IssueIn) -> dict:
         "due": body.due,
         "due_at": body.due_at,
         "parent": body.parent,
+        "origin": body.origin,
         "source": body.source,
     }
     card = store.create_card(meta, body.body, group)
@@ -329,6 +335,13 @@ def patch_issue(issue_id: int, body: IssuePatch) -> dict:
         changed = True
     if body.clear_parent:
         card.meta.pop("parent", None)
+        changed = True
+    if body.origin is not None:
+        _validate("origin", body.origin, VALID_ORIGIN)
+        card.meta["origin"] = body.origin
+        changed = True
+    if body.clear_origin:
+        card.meta.pop("origin", None)
         changed = True
     if body.source is not None:
         card.meta["source"] = body.source
@@ -498,13 +511,21 @@ def next_issues(limit: int = 10, wip_limit: int = 2) -> dict:
             "due": api["due"],
             "due_at": api["due_at"],
             "depends_on": api["depends_on"],
+            "origin": api["origin"],
             "blockers": [],
         })
+    # 来源可信度的排序由 BOARD.md 的 origin_priority 决定(项目策略), 不写死在代码里。
+    origin_order = store.board_config()["origin_priority"]
+    def origin_rank(origin: str | None) -> int:
+        if origin in origin_order:
+            return origin_order.index(origin)
+        return len(origin_order)  # 未标 origin 的卡排在最后, 促使补标
     candidates.sort(key=lambda a: (
         a["due_at"] is None and a["due"] is None,
         a["due_at"] or a["due"] or "",
-        a["group"],
         a["priority"],
+        origin_rank(a["origin"]),
+        a["group"],
         a["order"],
         a["id"],
     ))
@@ -519,6 +540,12 @@ def next_issues(limit: int = 10, wip_limit: int = 2) -> dict:
             "exceeded": doing > wip_limit,
         },
     }
+
+
+@app.get("/api/board")
+def get_board() -> dict:
+    """看板自身的配置与说明,来自 `<cards_dir>/../BOARD.md`(markdown 而非环境变量)。"""
+    return store.board_config()
 
 
 @app.get("/api/groups")
@@ -582,6 +609,8 @@ def stats() -> dict:
         "overdue": overdue,
         "today": today,
         "cards_dir": str(store.CARDS_DIR),
+        # 扫描时被跳过的文件(YAML 坏了 / id 撞车)。静默丢掉一张卡很危险, 所以报出来。
+        "broken_cards": list(store.LAST_SCAN_PROBLEMS),
     }
 
 

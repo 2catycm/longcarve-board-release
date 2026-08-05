@@ -33,6 +33,30 @@ VALID_SECTION = {
     "experiments", "conclusion", "appendix", "figures", "global",
 }
 
+# 卡片的来源类型(origin)。这是**描述性事实**,不是优先级:
+# 哪种来源更可信由各项目在 BOARD.md 的 origin_priority 里排序,不写死在代码里。
+VALID_ORIGIN = {
+    None,
+    "human_direct",              # 人类直接写入
+    "human_agent_dialog",        # 人类与 agent 讨论几轮后, agent 受权写入(最常见)
+    "human_meeting_ai_summary",  # 人类会议/口述, 由 AI 总结录入
+    "human_review_summary",      # 真实审稿人意见, 经总结录入
+    "ai_review_bench",           # 自动审稿子系统的产出
+    "agent_self_check",          # agent 自查发现
+}
+
+# origin_priority 的缺省顺序: 越靠前越先做。这只是一个出厂默认值,
+# 各项目应在 BOARD.md 里按自己的实际情况重排(例如人类亲手写的卡往往较散,
+# 与 agent 讨论过几轮的反而更可执行, 所以默认没有把 human_direct 排在最前)。
+DEFAULT_ORIGIN_PRIORITY = [
+    "human_agent_dialog",
+    "human_direct",
+    "human_review_summary",
+    "human_meeting_ai_summary",
+    "ai_review_bench",
+    "agent_self_check",
+]
+
 DEFAULT_GROUP = "90_inbox"
 
 FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*\n?", re.DOTALL)
@@ -40,7 +64,8 @@ FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*\n?", re.DOTALL)
 # frontmatter 中的字段写入顺序(可读性)
 META_ORDER = [
     "id", "title", "status", "priority", "mode", "section", "gtd", "order",
-    "verdict", "milestone", "due", "due_at", "parent", "depends_on", "source", "created", "updated",
+    "verdict", "milestone", "due", "due_at", "parent", "depends_on", "origin", "source",
+    "created", "updated",
     "done", "commits",
 ]
 
@@ -87,6 +112,7 @@ class Card:
             "due_at": m.get("due_at"),
             "parent": m.get("parent"),
             "depends_on": list(m.get("depends_on") or []),
+            "origin": m.get("origin"),
             "source": m.get("source", ""),
             "created": m.get("created"),
             "updated": m.get("updated"),
@@ -118,19 +144,36 @@ def parse_card(path: Path) -> Card | None:
     return Card(meta=meta, body=body, path=path)
 
 
+# 最近一次 scan() 里解析失败或 id 撞车的文件。静默丢掉一张任务卡是很危险的
+# (YAML 里一个没引号的冒号就够了), 所以记下来交给 /api/stats 报出来。
+LAST_SCAN_PROBLEMS: list[dict] = []
+
+
 def scan() -> dict[int, Card]:
     """全量扫描卡片目录。id 冲突时保留先扫到的并忽略后者(文件名排序稳定)。"""
     cards: dict[int, Card] = {}
+    problems: list[dict] = []
     if not CARDS_DIR.exists():
+        LAST_SCAN_PROBLEMS.clear()
         return cards
     for path in sorted(CARDS_DIR.rglob("*.md")):
         if path.name.upper() == "README.MD":
             continue
         card = parse_card(path)
         if card is None:
+            problems.append({
+                "path": str(path.relative_to(CARDS_DIR)),
+                "reason": "frontmatter 解析失败或缺少 id(常见原因: YAML 值里有未加引号的冒号)",
+            })
             continue
-        if card.id not in cards:
-            cards[card.id] = card
+        if card.id in cards:
+            problems.append({
+                "path": str(path.relative_to(CARDS_DIR)),
+                "reason": f"id {card.id} 与 {cards[card.id].path.name} 重复, 本文件被忽略",
+            })
+            continue
+        cards[card.id] = card
+    LAST_SCAN_PROBLEMS[:] = problems
     return cards
 
 
@@ -176,3 +219,47 @@ def create_card(meta: dict, body: str, group: str | None) -> Card:
     card = Card(meta=meta, body=body, path=path)
     write_card(card)
     return card
+
+
+# ---------- 看板配置(BOARD.md) ----------
+# 配置走 markdown 而不是环境变量: 人、agent、普通用户都知道怎么打开和改。
+BOARD_MD = CARDS_DIR.parent / "BOARD.md"
+
+DEFAULT_BOARD = {
+    "title": "雕龍簡 · LongCarve Board",
+    "subtitle": "",
+    "origin_priority": DEFAULT_ORIGIN_PRIORITY,
+}
+
+
+def board_config() -> dict:
+    """读 `<cards_dir>/../BOARD.md` 的 frontmatter 作为看板配置,正文作为看板说明。
+
+    文件不存在或写坏了都回退到默认值,不让看板起不来。
+    """
+    cfg = dict(DEFAULT_BOARD)
+    cfg["intro"] = ""
+    cfg["path"] = str(BOARD_MD)
+    cfg["exists"] = BOARD_MD.exists()
+    if not cfg["exists"]:
+        return cfg
+    text = BOARD_MD.read_text(encoding="utf-8")
+    m = FRONTMATTER_RE.match(text)
+    if not m:
+        cfg["intro"] = text.strip("\n")
+        return cfg
+    try:
+        meta = yaml.safe_load(m.group(1)) or {}
+    except yaml.YAMLError:
+        meta = {}
+    if isinstance(meta, dict):
+        for key in ("title", "subtitle"):
+            if isinstance(meta.get(key), str) and meta[key].strip():
+                cfg[key] = meta[key].strip()
+        order = meta.get("origin_priority")
+        if isinstance(order, list):
+            kept = [o for o in order if o in VALID_ORIGIN and o]
+            # 没在配置里点名的来源接在后面,不会因为漏写而排序不稳定
+            cfg["origin_priority"] = kept + [o for o in DEFAULT_ORIGIN_PRIORITY if o not in kept]
+    cfg["intro"] = text[m.end():].strip("\n")
+    return cfg

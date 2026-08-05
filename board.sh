@@ -81,7 +81,32 @@ down_one() {
     [ "$stopped" -eq 1 ] || echo "$name: not running"
 }
 
+# 首次接入一个论文项目时用: 把模板卡片与 BOARD.md 铺到卡片目录(已存在的不覆盖)。
+init_cards() {
+    if [ -z "${REVISION_CARDS_DIR:-}" ]; then
+        echo "init: 请先设 REVISION_CARDS_DIR 指向本项目的卡片目录" >&2
+        return 2
+    fi
+    cards="$REVISION_CARDS_DIR"
+    board_md="$(dirname "$cards")/BOARD.md"
+    mkdir -p "$cards"
+    if [ -e "$board_md" ]; then
+        echo "init: $board_md 已存在, 跳过"
+    else
+        cp "$BOARD_DIR/templates/BOARD.md" "$board_md"
+        echo "init: 写入 $board_md (改这个文件就改看板标题与说明)"
+    fi
+    if [ -n "$(find "$cards" -name '*.md' -print -quit 2>/dev/null)" ]; then
+        echo "init: $cards 里已有卡片, 不铺模板卡"
+    else
+        cp -R "$BOARD_DIR/templates/cards/." "$cards"/
+        echo "init: 已铺入模板示例卡(读完可删):"
+        find "$cards" -name '*.md' | sed 's|^|  |'
+    fi
+}
+
 case "${1:-status}" in
+    init)     init_cards ;;
     up)       backend_up; frontend_up ;;
     up-api)   backend_up ;;
     down)     down_one backend "$BOARD_PORT"; down_one frontend "$FRONTEND_PORT" ;;
@@ -103,5 +128,5 @@ case "${1:-status}" in
         curl -s --max-time 2 "http://127.0.0.1:$FRONTEND_PORT" >/dev/null 2>&1 \
             && echo "frontend: UP at http://127.0.0.1:$FRONTEND_PORT" || echo "frontend: DOWN"
         ;;
-    *) echo "usage: $0 up|up-api|restart-api|down|status" >&2; exit 2 ;;
+    *) echo "usage: $0 init|up|up-api|restart-api|down|status" >&2; exit 2 ;;
 esac

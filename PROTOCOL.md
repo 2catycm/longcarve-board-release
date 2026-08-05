@@ -28,6 +28,19 @@
 
 番茄钟状态存在卡片根目录的同级 `.board_focus.json`(单人会话状态,可不进 git)。
 
+看板自身的配置(标题、副标、来源可信度排序)与说明写在 `<cards_dir>/../BOARD.md`,
+由 `GET /api/board` 读出。首次接入用 `./board.sh init` 铺这个文件与三张示例卡。
+
+### origin:卡片来源(事实) vs origin_priority:可信度(策略)
+
+`origin` 取值: `human_direct` / `human_agent_dialog` / `human_meeting_ai_summary` /
+`human_review_summary` / `ai_review_bench` / `agent_self_check`。
+
+它只记"这张卡从哪来",**不代表优先级**。哪种来源更该先做,由 `BOARD.md` 的
+`origin_priority` 列表决定,各项目自行排序;`/api/next` 拿它做同优先级同截止时的
+并列打破。因此**不要**在目录名或代码里编码"某个人的意见天然优先"这种规则:
+换个项目、换个合作者就不成立了。
+
 ## 2. 卡片文件格式
 
 文件名 `{id:03d}_{标题slug}.md`,id 全局唯一,创建后不改名。
@@ -50,6 +63,7 @@ due: '2026-08-01'     # 截止日期(可选,YYYY-MM-DD)
 due_at: '2026-08-01T19:59:00+08:00'  # 精确截止(可选,必须带时区)
 parent: 126           # 父任务 id(可选)
 depends_on: [158, 159]  # 依赖(这些卡完成前本卡被阻塞)
+origin: human_agent_dialog  # 来源类型(见下),不标则 /api/next 排最后
 source: 审稿意见 R2 · 第 3 点
 created: '2026-07-23T11:45:56Z'
 updated: '2026-07-23T11:45:56Z'
@@ -104,9 +118,10 @@ Base URL `http://127.0.0.1:8787`,交互文档 `/docs`:
 | DELETE | `/api/issues/{id}/dependencies/{dep_id}` | 解除依赖 |
 | POST | `/api/issues/{id}/commits` | body `{"sha":"...","message":"...","repo":"."}`;`repo` 缺省为本仓,按 `(repo, sha)` 去重 |
 | DELETE | `/api/issues/{id}/commits/{sha}` | 取消回链;可加 `?repo=<挂载点>` 只解除某个仓的那条 |
+| GET | `/api/board` | 看板配置与说明(读 `BOARD.md`) |
 | GET | `/api/groups` | 所有批次目录 |
 | GET | `/api/next` | 可执行的 todo 卡(排除未完成依赖),返回 WIP 数量与超限提示;按 `due_at`/`due` 排序;参数 `limit`、`wip_limit` |
-| GET | `/api/stats` | 进度统计(含 by_group、by_milestone、overdue;`active`=忽略 deferred/cancelled 的分母) |
+| GET | `/api/stats` | 进度统计(含 by_group、by_milestone、overdue;`active`=忽略 deferred/cancelled 的分母);`broken_cards` 列出扫描时被跳过的文件 |
 
 ### 番茄钟 / 聚焦台(单人会话状态,存 `<cards_dir>/../.board_focus.json`)
 
@@ -180,3 +195,5 @@ curl -sX POST $BOARD/api/issues -H 'Content-Type: application/json' \
   依次按精确截止时间、group、priority、order、id 排序。WIP 超限只提示,不阻止领任务。
 - 卡片文件在 git 里,状态变更随论文改动一起 commit,历史可追溯。
 - 手工编辑 frontmatter 时保证 YAML 合法、枚举值合法;`id` 不许改。
+  **标题里有冒号必须加引号**(`title: '示例: 某事'`),否则 YAML 解析失败、这张卡会被跳过。
+  被跳过的文件会出现在 `/api/stats` 的 `broken_cards` 里,不会静默消失。

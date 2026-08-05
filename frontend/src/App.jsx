@@ -621,6 +621,7 @@ export default function App() {
   const [rawId, setRawId] = useState(null)
   const [briefDocs, setBriefDocs] = useState(null)
   const [briefBusy, setBriefBusy] = useState(false)
+  const [board, setBoard] = useState(null)
   const [draggingId, setDraggingId] = useState(null)
   const [dropCol, setDropCol] = useState(null)
   const [toast, setToast] = useState('')
@@ -637,6 +638,9 @@ export default function App() {
       .then(([is, st]) => { setIssues(is); setStats(st); setError('') })
       .catch((e) => setError(e.message))
   }, [])
+
+  // 看板标题与说明来自 BOARD.md(见后端 /api/board),改文件即改标题,不用碰环境变量。
+  useEffect(() => { api.board().then(setBoard).catch(() => {}) }, [])
 
   useEffect(() => {
     refresh()
@@ -734,9 +738,11 @@ export default function App() {
     <div className="app">
       <div className="topbar">
         <div className="masthead">
-          <h1>{import.meta.env.VITE_BOARD_TITLE ?? '雕龍簡 · LongCarve Board'}</h1>
+          <h1 title={board?.path ? `标题与说明来自 ${board.path}` : ''}>
+            {board?.title || '雕龍簡 · LongCarve Board'}
+          </h1>
           <span className="issue-line">
-            {import.meta.env.VITE_BOARD_SUBTITLE ?? ''}
+            {board?.subtitle || ''}
             {nearestDeadline && (
               <span className="deadline"> · {nearestDeadline.milestone || '最近截止'} 北京时间 {formatDeadline(nearestDeadline)}，剩 {daysUntil(nearestDeadline).toFixed(1)} 天</span>
             )}
