@@ -4,10 +4,14 @@
 //! 重写 frontmatter。如果 Rust 写出来的缩进/引号风格与 PyYAML 不同,一次小小的 PATCH
 //! 就会在 git diff 里掀起一片噪声(甚至来回切换后端时反复抖动)。所以这里刻意复刻
 //! PyYAML 的 block 风格: 嵌套 mapping 缩进 2、序列与父 key 同列(不缩进)、
-//! 必要时用单引号、控制字符才用双引号、超宽在空格处折行。
+//! 必要时用单引号、控制字符才用双引号。
+//!
+//! **不折行。** 曾经这里模仿 PyYAML 在 88 列处把长字符串折成两行单引号拼接,但那种
+//! continuation 的缩进比标量起始列还小,YAML 不认 —— 回链写入器把长 commit message
+//! 写成那样之后,那张卡下次就读不进来了(本仓因此静默丢过 5 张卡,见 /api/stats 的
+//! broken_cards)。行长在 YAML 里没有上限,一行写完不会错,折行却有对错之分:
+//! 事实源要的是稳,不是好看。
 use serde_yaml::{Mapping, Value};
-
-const WIDTH: usize = 88;
 
 pub fn dump_mapping(m: &Mapping) -> String {
     let mut out = String::new();
@@ -39,15 +43,7 @@ fn emit_mapping(m: &Mapping, indent: usize, out: &mut String) {
                 }
             }
             other => {
-                let sc = emit_scalar(other);
-                let head = format!("{}{}: ", pad, key);
-                if head.chars().count() + sc.chars().count() > WIDTH && foldable(&sc) {
-                    out.push_str(&fold(&format!("{}{}:", pad, key), &sc, indent + 2));
-                } else {
-                    out.push_str(&head);
-                    out.push_str(&sc);
-                    out.push('\n');
-                }
+                out.push_str(&format!("{}{}: {}\n", pad, key, emit_scalar(other)));
             }
         }
     }
@@ -83,89 +79,14 @@ fn emit_seq_item(v: &Value, indent: usize, out: &mut String) {
             out.push_str(&format!("{}- {}\n", pad, sc.trim()));
         }
         other => {
-            let sc = emit_scalar(other);
-            let head = format!("{}- ", pad);
-            if head.chars().count() + sc.chars().count() > WIDTH && foldable(&sc) {
-                out.push_str(&fold(&format!("{}-", pad), &sc, indent + 2));
-            } else {
-                out.push_str(&head);
-                out.push_str(&sc);
-                out.push('\n');
-            }
+            out.push_str(&format!("{}- {}\n", pad, emit_scalar(other)));
         }
     }
-}
-
-/// 只有在空格处折行才是安全的(引号里的内容不能随便断开)。
-fn foldable(sc: &str) -> bool {
-    let s = sc.trim_start_matches('\'').trim_end_matches('\'');
-    s.contains(' ') && !s.trim().is_empty()
-}
-
-fn fold(head: &str, sc: &str, cont_indent: usize) -> String {
-    let pad2 = " ".repeat(cont_indent);
-    let quoted = sc.starts_with('\'') && sc.ends_with('\'') && sc.len() > 1;
-    let inner = if quoted { &sc[1..sc.len() - 1] } else { sc };
-    let mut out = format!("{} {}\n", head, first_chunk(inner, head.len() + 1, quoted));
-    let mut line_len = 0usize;
-    let mut cur = String::new();
-    let words: Vec<&str> = inner.split(' ').collect();
-    let start = first_chunk_words(inner, head.len() + 1);
-    for w in words.iter().skip(start) {
-        let add = if cur.is_empty() { w.chars().count() } else { cur.chars().count() + 1 + w.chars().count() };
-        if line_len + add > WIDTH && !cur.is_empty() {
-            out.push_str(&pad2);
-            out.push_str(&wrap_quoted(&cur, quoted));
-            out.push('\n');
-            line_len = 0;
-            cur.clear();
-        }
-        if !cur.is_empty() {
-            cur.push(' ');
-        }
-        cur.push_str(w);
-        line_len = cont_indent + cur.chars().count();
-    }
-    if !cur.is_empty() {
-        out.push_str(&pad2);
-        out.push_str(&wrap_quoted(&cur, quoted));
-        out.push('\n');
-    }
-    out
-}
-
-fn wrap_quoted(s: &str, quoted: bool) -> String {
-    if quoted {
-        format!("'{}'", s.replace('\'', "''"))
-    } else {
-        s.to_string()
-    }
-}
-
-/// 第一行已经写在 `head` 后面了,这里返回第一行吃掉的单词数。
-fn first_chunk_words(inner: &str, head_len: usize) -> usize {
-    let mut len = head_len;
-    let mut n = 0;
-    for w in inner.split(' ') {
-        let add = if n == 0 { w.chars().count() } else { 1 + w.chars().count() };
-        if len + add > WIDTH && n > 0 {
-            break;
-        }
-        len += add;
-        n += 1;
-    }
-    n.max(1)
-}
-
-fn first_chunk(inner: &str, head_len: usize, quoted: bool) -> String {
-    let words: Vec<&str> = inner.split(' ').collect();
-    let n = first_chunk_words(inner, head_len).min(words.len());
-    wrap_quoted(&words[..n].join(" "), quoted)
 }
 
 fn key_str(k: &Value) -> String {
     match k {
-        Value::String(s) => emit_scalar(k),
+        Value::String(_) => emit_scalar(k),
         _ => emit_scalar(k),
     }
 }
