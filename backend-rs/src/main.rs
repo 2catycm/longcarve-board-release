@@ -1,5 +1,5 @@
 //! 雕龙看板后端 —— 唯一的实现。早年的 Python/FastAPI 版(端口相同、端点等价)
-//! 已于 2026-09-26 归档到 revision_board/_archive/backend_python_20260926/,
+//! 已于 2026-09 归档(见 deprecated/backend_python_20260805/),
 //! 没有第二套可切回:新功能只在这里改。
 //!
 //! 环境变量:
@@ -27,16 +27,35 @@ use tower_http::cors::CorsLayer;
 
 use handlers::AppState;
 
-fn repo_root() -> PathBuf {
-    std::env::var("BOARD_REPO_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .parent()
-                .and_then(|p| p.parent())
-                .map(|p| p.to_path_buf())
-                .unwrap_or_else(|| PathBuf::from("."))
-        })
+/// 本看板目录(backend-rs 的上一级),编译期确定,与运行时的挂载路径无关。
+pub fn board_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// 论文仓的根。
+///
+/// 看板是 submodule,**挂载点由宿主项目决定**(`longcarve/board`、`revision_board/`、
+/// 别的什么都行),所以不能靠"上溯两级"这种姿势:换成 `longcarve/board` 后上溯两级
+/// 就落到 `longcarve/` 去了。做法是从看板目录往上走,找第一个带 `revision_plan/`
+/// 的祖先(卡片就住在那儿);找不到(看板单独克隆出来跑)就退回上溯两级。
+pub fn repo_root() -> PathBuf {
+    if let Ok(v) = std::env::var("BOARD_REPO_ROOT") {
+        return PathBuf::from(v);
+    }
+    let board = board_dir();
+    let mut cur = board.clone();
+    loop {
+        if cur.join("revision_plan").is_dir() {
+            return cur;
+        }
+        if !cur.pop() {
+            break;
+        }
+    }
+    board.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."))
 }
 
 #[tokio::main]

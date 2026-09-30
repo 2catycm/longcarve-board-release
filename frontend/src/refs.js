@@ -29,7 +29,7 @@ const RE_CN = /(?<![\w`\\/-])(图|表)\s?([0-9]{1,2})(?![0-9])/g
 // 别人论文里的 Table 8 不是我们的表: 这些标志出现在前面不远时,跳过。
 // 两类:
 //   1. 通用标记 —— 到哪儿都成立,写死在这里;
-//   2. 项目术语(KLoRA/AdaLoRA/…)—— 那是**项目语料**不是代码,由 BOARD.md 的
+//   2. 项目术语(别人家的方法名 / 数据集名)—— 那是**项目语料**不是代码,由 BOARD.md 的
 //      `external_terms` 经 /api/board 给下来;换个论文项目它就不成立。
 // (与 tools/board_refs.py 的 EXTERNAL_MARKERS 同源,那边读的是同一份 BOARD.md。)
 const EXTERNAL_BASE = ['\\\\cite', '\\bcitep\\b', '\\bcitet\\b', '原文', '原论文', '他的', '他们的', '对方']

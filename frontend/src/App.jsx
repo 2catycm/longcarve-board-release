@@ -1855,8 +1855,8 @@ function DocsView({ notify }) {
           </div>
           <div className="docs-line">
             <span className="docs-k">启停</span>
-            <code>./revision_board/board.sh up-api</code>
-            <button className="tool" onClick={() => copy('./revision_board/board.sh up-api', '启停命令')}>⧉</button>
+            <code>./board.sh up-api</code>
+            <button className="tool" onClick={() => copy('./board.sh up-api', '启停命令')}>⧉</button>
           </div>
           <div className="docs-note">
             前端(5188)只是给人看的界面,它把 <code>/api</code> 转给后端 8787。

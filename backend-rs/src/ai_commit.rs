@@ -9,20 +9,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value as Json};
 
-pub fn repo_root() -> PathBuf {
-    std::env::var("BOARD_REPO_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .parent()
-                .and_then(|p| p.parent())
-                .map(|p| p.to_path_buf())
-                .unwrap_or_else(|| PathBuf::from("."))
-        })
-}
-
 pub fn log_dir() -> PathBuf {
-    repo_root().join("revision_board").join(".logs").join("ai-commit")
+    // 日志跟着 board 自身走,不管它被挂载在哪个路径下 ——
+    // 以前这里假设自己叫 revision_board/, submodule 换个挂载点就写到别的目录去了。
+    crate::board_dir().join(".logs").join("ai-commit")
 }
 
 fn agent_bin() -> String {
@@ -217,7 +207,7 @@ fn which(bin: &str) -> Option<String> {
 /// 起后台进程。用 `setsid` 包装,让后端重启也不打断它(与 Python 的 start_new_session 同效果)。
 fn spawn_agent(prompt: &str, log_path: &std::path::Path) -> std::io::Result<Child> {
     let bin = agent_bin();
-    let root = repo_root();
+    let root = crate::repo_root();
     let log = std::fs::OpenOptions::new().create(true).append(true).open(log_path)?;
     let mut cmd = if which("setsid").is_some() {
         let mut c = Command::new("setsid");
@@ -236,8 +226,8 @@ fn spawn_agent(prompt: &str, log_path: &std::path::Path) -> std::io::Result<Chil
 }
 
 fn build_prompt(issue: &Json, hint: &str, also_finish: bool) -> String {
-    let root = repo_root().to_string_lossy().to_string();
-    let skill = repo_root()
+    let root = crate::repo_root().to_string_lossy().to_string();
+    let skill = crate::repo_root()
         .join(".claude")
         .join("skills")
         .join("revision-board-cards")

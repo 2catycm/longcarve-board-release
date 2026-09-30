@@ -1224,7 +1224,7 @@ pub async fn board(State(state): State<Arc<AppState>>) -> R<AxJson<Json>> {
 /// 那份 JSON 会被反复重新生成(另一个 agent 正在扫卡替换旧编号),所以这里
 /// 每次请求都重读文件,不在进程里缓存。
 pub async fn labels() -> R<AxJson<Json>> {
-    let path = crate::ai_commit::repo_root()
+    let path = crate::repo_root()
         .join("output")
         .join("label_numbers.json");
     let text = std::fs::read_to_string(&path).map_err(|e| {

@@ -106,7 +106,7 @@ export REVISION_CARDS_DIR="$PWD/revision_plan/cards"
 
 ## 由来
 
-从一篇 AAAI 投稿的修改工作区里抽出的通用部分(2026-08),原名 revision board。
+从一个会议论文投稿的修改工作区里抽出的通用部分(2026-08),原名 revision board。
 抽出时移除了该论文的全部内容与私有信息,只保留机制与协议;
 2026-09 把那两个月里长出来的 Rust 后端、番茄钟、AI 辅助、编号派生、离线队列
 反哺回本仓 — 从此这一份是上游。

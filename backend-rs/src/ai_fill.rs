@@ -1,5 +1,5 @@
 //! AI 补全/改写 —— 原先对应 Python `app/ai_fill.py`,该实现已于 2026-09-26 归档
-//! (revision_board/_archive/backend_python_20260926/app/ai_fill.py)。
+//! (早先的 Python 实现在 deprecated/backend_python_20260805/,端点语义一致,已归档)。
 //! 配置优先级: BOARD_AI_* 环境变量 > ~/.codewhale(IDE 正在用的模型) > ANTHROPIC_*。
 use std::time::Duration;
 

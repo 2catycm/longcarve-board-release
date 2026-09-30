@@ -8,11 +8,11 @@ FRONTEND_DIR="$BOARD_DIR/frontend"
 API="http://127.0.0.1:8787"
 LOG_DIR="$BOARD_DIR/.logs"
 
-# 后端只有一套: revision_board/backend-rs(axum,带缓存与索引,
-# /api/issues 350ms -> 9ms)。原来的 Python(FastAPI)版已于 2026-09-26 归档到
-# revision_board/_archive/backend_python_20260926,端点 100% 覆盖,不再维护 ——
+# 后端只有一套: backend-rs(axum,带缓存与索引,
+# /api/issues 350ms -> 9ms)。原来的 Python(FastAPI)版已归档到
+# deprecated/backend_python_20260805,端点 100% 覆盖,不再维护 ——
 # 新功能只改 Rust,别再去动归档那份。
-ARCHIVE_DIR="$BOARD_DIR/_archive/backend_python_20260926"
+ARCHIVE_DIR="$BOARD_DIR/deprecated/backend_python_20260926"
 RS_DIR="$BOARD_DIR/backend-rs"
 RS_BIN="$RS_DIR/target/release/board-rs"
 
@@ -133,8 +133,20 @@ down_one() {
 # 首次接入一个论文项目时用: 把 BOARD.md 模板与示例卡铺到卡片目录(已存在的不覆盖)。
 # 没给 REVISION_CARDS_DIR 时就用本仓默认位置 —— 一个仓里跑一套看板的常态下,
 # 不必先去记住一个环境变量。
+# 论文仓的根: 与后端同一个判据 —— 从看板目录往上找带 revision_plan/ 的祖先。
+# 挂载点由宿主项目定(longcarve/board、revision_board/…),不能写死成"上溯一级"。
+paper_root() {
+    d="$BOARD_DIR"
+    while :; do
+        [ -d "$d/revision_plan" ] && { echo "$d"; return 0; }
+        [ "$d" = "/" ] && break
+        d="$(dirname "$d")"
+    done
+    dirname "$BOARD_DIR"
+}
+
 init_cards() {
-    cards="${REVISION_CARDS_DIR:-$(dirname "$BOARD_DIR")/revision_plan/cards}"
+    cards="${REVISION_CARDS_DIR:-$(paper_root)/revision_plan/cards}"
     board_md="$(dirname "$cards")/BOARD.md"
     mkdir -p "$cards"
     if [ -e "$board_md" ]; then

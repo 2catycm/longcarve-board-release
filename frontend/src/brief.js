@@ -64,12 +64,12 @@ function relations(c, byId) {
 
 const HEADER = {
   remote: {
-    title: '实验执行书 · LoRA-ARK',
-    audience: '远端实验机器上的 Claude Code',
+    title: '实验执行书',
+    audience: '远端实验机器上的 agent',
     rules: [
       '这是一批**实验任务**。请在远端 GPU 机器上按顺序执行。',
-      '卡片按提出者分三档: `[人类问题·一级]`(人亲手打字) > `[人类问题·二级]`(人看论文/会议/口述) > `[AI 问题(未确认)]`(agent 自己认为有问题,人类尚未确认,可能是幻觉)。人类问题不得降级;`AI 问题`执行前先核实,证伪就在卡里写明。',
-      '实验卡完成时**必须回填 verdict**:positive / negative_writable / negative_unwritable(判读规则见 `revision_plan/deprecated/06_experiment_plan.md`)。',
+      '卡片之间有来源与优先级之分,口径写在 `BOARD.md` 里;人类提出的证据不可降级,agent 自己提的(`AI 问题`)执行前先核实,证伪就在卡里写明。',
+      '实验卡完成时**必须回填 verdict**:positive / negative_writable / negative_unwritable(判读规则见 `BOARD.md` 注明的那一份)。',
       '每产生改动的卡都要 `git commit`,message 末尾加一行 `Board: #<id>`(多个用逗号分隔)。',
       '若本机能访问看板 API(`http://127.0.0.1:8787`,或通过隧道),commit 后调用 `POST /api/issues/<id>/commits` 回链;不能访问就把 sha 记在回复里带回。',
       '严格遵守卡片正文里写明的验收标准与判读规则,不要擅自放宽。',
@@ -77,11 +77,11 @@ const HEADER = {
   },
   local: {
     title: '文字改进执行书',
-    audience: '本地工作区的 Claude Code',
+    audience: '本地工作区的 agent',
     rules: [
       '这是一批**写作/文字改进任务**。请在本地论文工作区按顺序执行。',
-      '卡片按提出者分三档: `[人类问题·一级]`(人亲手打字) > `[人类问题·二级]`(人看论文/会议/口述) > `[AI 问题(未确认)]`(agent 自己认为有问题,人类尚未确认,可能是幻觉)。人类问题不得降级;`AI 问题`执行前先核实,证伪就在卡里写明。',
-      '先读卡片正文里的「来源」与「验收标准」,改动要贴合审稿意见/导师意见的原意。',
+      '来源分档与优先级一律照 `BOARD.md`;人类提出的不可降级,agent 自己提的先核实。',
+      '先读卡片正文里的「来源」与「验收标准」,改动要贴合其原意。',
       '每张卡的改动单独 `git commit`,message 末尾加一行 `Board: #<id>`;commit 后调 `POST http://127.0.0.1:8787/api/issues/<id>/commits` 回链。',
       '涉及 LaTeX 的改动遵守 `AGENTS.md`:编译产物统一进 `output/`,不要自己乱起编译。',
       '完成后 `PATCH /api/issues/<id> {"status":"done"}`。',
