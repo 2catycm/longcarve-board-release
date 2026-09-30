@@ -28,13 +28,27 @@
 
 番茄钟状态存在卡片根目录的同级 `.board_focus.json`(单人会话状态,可不进 git)。
 
-看板自身的配置(标题、副标、来源可信度排序)与说明写在 `<cards_dir>/../BOARD.md`,
-由 `GET /api/board` 读出。首次接入用 `./board.sh init` 铺这个文件与三张示例卡。
+看板自身的配置写在 `<cards_dir>/../BOARD.md`,由 `GET /api/board` 读出。
+首次接入用 `./board.sh init` 铺这个文件与三张示例卡。它能配的东西:
+
+| 键 | 作用 |
+| --- | --- |
+| `title` / `subtitle` | 看板抬头与当前阶段(前端标题栏直接用) |
+| `repo_label` | 生成执行书时"仓库:"那一行写什么 |
+| `origins` | 本项目允许哪些 `origin` 取值(不配就用内置的九档) |
+| `origin_priority` | 来源可信度排序,`/api/next` 的并列打破依据 |
+| `external_terms` | 判定"这是别人论文里的编号"的项目术语 |
+
+正文是给人和 agent 看的说明(当前阶段、硬截止、哪些产物已冻结、本项目特有的规矩)。
+**项目专属的一切都写在这份文件里,不要写进代码** —— 换个论文项目它就不成立。
 
 ### origin:卡片来源(事实) vs origin_priority:可信度(策略)
 
-`origin` 取值: `human_direct` / `human_agent_dialog` / `human_meeting_ai_summary` /
-`human_review_summary` / `ai_review_bench` / `agent_self_check`。
+内置取值:`human_direct`(人类直接写入)/ `human_agent_dialog`(人与 agent 讨论几轮后
+由 agent 受权写入)/ `human_meeting_ai_summary`(会议或口述,AI 总结录入)/
+`human_review_summary`(真实审稿意见,总结录入)/ `ai_review_bench`(自动审稿子系统产出)/
+`agent_self_check`(agent 自查发现);另有三档历史取值 `human_l1` / `human_l2` / `agent`
+给存量卡过渡用。项目要自己的词表就在 `BOARD.md` 里写 `origins:`。
 
 它只记"这张卡从哪来",**不代表优先级**。哪种来源更该先做,由 `BOARD.md` 的
 `origin_priority` 列表决定,各项目自行排序;`/api/next` 拿它做同优先级同截止时的
@@ -94,16 +108,19 @@ cat <cards_dir>/00_advisor/158_*.md # 读一张卡
 
 ### 方式 B:REST API(前端和 agent 共用)
 
-启动(幂等,勿自行起 uvicorn/vite):
+启动(幂等,不要自己起 cargo/vite):
 
 ```bash
 ./board.sh up-api   # 只起后端 8787(agent 用这个)
 ./board.sh up       # 后端 + 前端看板 http://127.0.0.1:5188
+./board.sh init     # 首次接入: 铺 BOARD.md 与示例卡
 ./board.sh status   # 健康检查
+./board.sh build-rs # 重编 Rust 后端(改了 backend-rs/src 之后)
 ./board.sh down     # 停止
 ```
 
-Base URL `http://127.0.0.1:8787`,交互文档 `/docs`:
+后端是 Rust(axum),没有 FastAPI 自带的 `/docs`,端点速查就看下面这张表
+(前端也有一个「文档」页)。Base URL `http://127.0.0.1:8787`:
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -122,6 +139,20 @@ Base URL `http://127.0.0.1:8787`,交互文档 `/docs`:
 | GET | `/api/groups` | 所有批次目录 |
 | GET | `/api/next` | 可执行的 todo 卡(排除未完成依赖),返回 WIP 数量与超限提示;按 `due_at`/`due` 排序;参数 `limit`、`wip_limit` |
 | GET | `/api/stats` | 进度统计(含 by_group、by_milestone、overdue;`active`=忽略 deferred/cancelled 的分母);`broken_cards` 列出扫描时被跳过的文件 |
+| GET | `/api/labels` | 手稿编号表 `label -> 编号`(读 `<repo_root>/output/label_numbers.json`);没编译过就 404 |
+| GET/POST | `/api/timelines` | 大会/期限时间线列表与新建 |
+| GET/PATCH/DELETE | `/api/timelines/{id}` | 单条时间线 |
+
+### AI 辅助(需要自带模型网关配置,没有就不启用,不影响其它端点)
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/api/issues/{id}/ai/enrich` | 一句话草稿 → 结构化卡片建议(scope: `rewrite` \| `meta` \| `all`),只返回不落盘 |
+| POST | `/api/issues/{id}/ai/enrich/stream` | 同上但 SSE 流式,边生成边显示 |
+| POST | `/api/issues/{id}/ai-commit` | 派后台 agent 去做这张卡并回链 commit(202 立刻返回) |
+| POST | `/api/ai-commit/batch` | 批量派;参数 `limit` |
+| GET | `/api/ai-commit` | 后台任务列表 |
+| GET | `/api/ai-commit/{job_id}` | 单个任务的日志 |
 
 ### 番茄钟 / 聚焦台(单人会话状态,存 `<cards_dir>/../.board_focus.json`)
 

@@ -1,19 +1,21 @@
-# Python
-backend/.venv/
-backend/__pycache__/
-backend/app/__pycache__/
-*.pyc
+# 依赖与构建产物一律不进库
 
-# Database
-backend/*.sqlite3
+# Rust 后端
+backend-rs/target/
 
 # Node
 frontend/node_modules/
 frontend/dist/
 
+# Python(历史实现)——见 deprecated/backend_python_20260805/
+deprecated/**/.venv/
+*.sqlite3
+*.pyc
+__pycache__/
+
+# 运行期
+.logs/
+.sandbox/
+
 # OS
 .DS_Store
-
-# Runtime
-.logs/
-.omc/

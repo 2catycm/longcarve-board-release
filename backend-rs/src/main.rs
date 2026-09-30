@@ -1,0 +1,149 @@
+//! 雕龙看板后端 —— 唯一的实现。早年的 Python/FastAPI 版(端口相同、端点等价)
+//! 已于 2026-09 归档(见 deprecated/backend_python_20260805/),
+//! 没有第二套可切回:新功能只在这里改。
+//!
+//! 环境变量:
+//! - `REVISION_CARDS_DIR`     卡片目录(测试时指向独立副本,默认 `revision_plan/cards`)
+//! - `REVISION_TIMELINES_DIR` 时间线目录(默认 `revision_plan/timelines`)
+//! - `BOARD_FOCUS_FILE`       番茄钟状态文件(默认 `<cards>/../.board_focus.json`)
+//! - `BOARD_REPO_ROOT`        仓库根(AI commit 用,默认由编译路径推导)
+mod ai_commit;
+mod ai_fill;
+mod api;
+mod board;
+mod focus;
+mod handlers;
+mod model;
+mod store;
+mod timelines;
+mod yamlutil;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::routing::{delete, get, post};
+use axum::Router;
+use tower_http::cors::CorsLayer;
+
+use handlers::AppState;
+
+/// 本看板目录(backend-rs 的上一级),编译期确定,与运行时的挂载路径无关。
+pub fn board_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// 论文仓的根。
+///
+/// 看板是 submodule,**挂载点由宿主项目决定**(`longcarve/board`、`revision_board/`、
+/// 别的什么都行),所以不能靠"上溯两级"这种姿势:换成 `longcarve/board` 后上溯两级
+/// 就落到 `longcarve/` 去了。做法是从看板目录往上走,找第一个带 `revision_plan/`
+/// 的祖先(卡片就住在那儿);找不到(看板单独克隆出来跑)就退回上溯两级。
+pub fn repo_root() -> PathBuf {
+    if let Ok(v) = std::env::var("BOARD_REPO_ROOT") {
+        return PathBuf::from(v);
+    }
+    let board = board_dir();
+    let mut cur = board.clone();
+    loop {
+        if cur.join("revision_plan").is_dir() {
+            return cur;
+        }
+        if !cur.pop() {
+            break;
+        }
+    }
+    board.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."))
+}
+
+#[tokio::main]
+async fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let mut port: u16 = 8788;
+    let mut host = std::env::var("BOARD_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--port" => {
+                if let Some(v) = args.get(i + 1) {
+                    port = v.parse().unwrap_or(port);
+                }
+                i += 2;
+            }
+            "--host" => {
+                if let Some(v) = args.get(i + 1) {
+                    host = v.clone();
+                }
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+
+    let root = repo_root();
+    let cards_dir = std::env::var("REVISION_CARDS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| root.join("revision_plan").join("cards"));
+    let timelines_dir = std::env::var("REVISION_TIMELINES_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| root.join("revision_plan").join("timelines"));
+    let focus_path = std::env::var("BOARD_FOCUS_FILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| cards_dir.parent().unwrap_or(&root).join(".board_focus.json"));
+
+    let state = Arc::new(AppState {
+        store: Arc::new(store::Store::new(cards_dir.clone())),
+        timelines: Arc::new(timelines::TimelineStore::new(timelines_dir)),
+        focus_path,
+        ai_commit: Arc::new(ai_commit::AiCommit::new()),
+    });
+
+    let app = Router::new()
+        .route("/api/issues", get(handlers::list_issues).post(handlers::create_issue))
+        .route(
+            "/api/issues/{id}",
+            get(handlers::get_issue).patch(handlers::patch_issue).delete(handlers::delete_issue),
+        )
+        .route("/api/issues/{id}/raw", get(handlers::get_issue_raw))
+        .route("/api/issues/{id}/toggle", post(handlers::toggle_issue))
+        .route("/api/issues/{id}/dependencies", post(handlers::add_dependency))
+        .route("/api/issues/{id}/dependencies/{dep}", delete(handlers::remove_dependency))
+        .route("/api/issues/{id}/commits", post(handlers::link_commit))
+        .route("/api/issues/{id}/commits/{sha}", delete(handlers::unlink_commit))
+        .route("/api/issues/{id}/ai/enrich", post(handlers::enrich_issue))
+        .route("/api/issues/{id}/ai/enrich/stream", post(handlers::enrich_issue_stream))
+        .route(
+            "/api/issues/{id}/ai-commit",
+            post(handlers::start_ai_commit).get(handlers::ai_commit_status),
+        )
+        .route("/api/ai-commit/batch", post(handlers::batch_ai_commit))
+        .route("/api/ai-commit", get(handlers::ai_commit_jobs))
+        .route("/api/ai-commit/{job_id}", get(handlers::ai_commit_job))
+        .route("/api/timelines", get(handlers::list_timelines).post(handlers::create_timeline))
+        .route(
+            "/api/timelines/{id}",
+            get(handlers::get_timeline).patch(handlers::patch_timeline).delete(handlers::delete_timeline),
+        )
+        .route("/api/next", get(handlers::next_issues))
+        // 看板自身的抬头 / 副标 / 来源排序 / 外部论文关键词(读 BOARD.md)
+        .route("/api/board", get(handlers::board))
+        .route("/api/groups", get(handlers::groups))
+        .route("/api/stats", get(handlers::stats))
+        // 图表交叉引用: label -> 编号(读 output/label_numbers.json,供前端渲染)
+        .route("/api/labels", get(handlers::labels))
+        .route("/api/focus", get(handlers::get_focus))
+        .route("/api/focus/start", post(handlers::start_focus))
+        .route("/api/focus/break", post(handlers::start_break))
+        .route("/api/focus/stop", post(handlers::stop_focus))
+        .route("/api/focus/note", post(handlers::add_note))
+        .route("/api/focus/assign", post(handlers::assign_focus))
+        .with_state(state)
+        .layer(CorsLayer::permissive());
+
+    let addr = format!("{}:{}", host, port);
+    println!("board-rs listening on http://{} (cards: {})", addr, cards_dir.display());
+    let listener = tokio::net::TcpListener::bind(&addr).await.expect("bind failed");
+    axum::serve(listener, app).await.expect("serve failed");
+}

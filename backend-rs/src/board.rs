@@ -1,0 +1,130 @@
+//! 看板自身的配置 —— 来自 `<cards_dir>/../BOARD.md`。
+//!
+//! 为什么不是环境变量: 标题、阶段、来源排序都是**给人看给人改**的东西,
+//! 写在 markdown 里,人和第一次接手的 agent 都知道怎么打开;也不用在
+//! 每个 entrypoint 里重新导出一遍 `VITE_BOARD_TITLE` 这类只有内行才知道的开关。
+//!
+//! 文件缺失、没有 frontmatter、YAML 写坏,三种情况都回退到默认值 ——
+//! 配置错了不该让看板起不来。
+
+use serde_json::{json, Value as Json};
+use serde_yaml::Value as Yaml;
+use std::path::{Path, PathBuf};
+
+use crate::model::{split_frontmatter, DEFAULT_ORIGIN_PRIORITY, VALID_ORIGIN};
+
+pub const DEFAULT_TITLE: &str = "雕龍簡 · LongCarve Board";
+
+pub struct BoardConfig {
+    pub title: String,
+    pub subtitle: String,
+    /// 执行书里"仓库:"那一行的项目名。没配就用 title。
+    pub repo_label: String,
+    /// /api/next 的并列打破顺序(越靠前越先被推出来)。
+    pub origin_priority: Vec<String>,
+    /// 本项目允许使用的来源取值词表(BOARD.md 的 `origins:`)。
+    /// 缺省是内置的那几档;项目要自定义这套词就在 BOARD.md 里全列出来。
+    pub origins: Vec<String>,
+    /// 判定"这是别人论文里的编号"的额外关键词 —— 属于项目语料,不属于代码。
+    pub external_terms: Vec<String>,
+    /// BOARD.md 的正文: 给人和 agent 看的看板说明。
+    pub intro: String,
+    pub path: PathBuf,
+    pub exists: bool,
+    /// frontmatter 存在但 YAML 解析失败 —— 值还是默认值,得让人知道。
+    pub frontmatter_broken: bool,
+}
+
+pub fn board_md_path(cards_dir: &Path) -> PathBuf {
+    cards_dir.parent().unwrap_or(cards_dir).join("BOARD.md")
+}
+
+fn yaml_str(m: &serde_yaml::Mapping, k: &str) -> Option<String> {
+    match m.get(&Yaml::String(k.to_string()))? {
+        Yaml::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Yaml::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn yaml_list(m: &serde_yaml::Mapping, k: &str) -> Option<Vec<String>> {
+    let seq = m.get(&Yaml::String(k.to_string()))?.as_sequence()?;
+    Some(seq.iter().filter_map(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+}
+
+pub fn load(cards_dir: &Path) -> BoardConfig {
+    let path = board_md_path(cards_dir);
+    let mut cfg = BoardConfig {
+        title: DEFAULT_TITLE.to_string(),
+        subtitle: String::new(),
+        repo_label: String::new(),
+        origin_priority: DEFAULT_ORIGIN_PRIORITY.iter().map(|s| s.to_string()).collect(),
+        origins: VALID_ORIGIN.iter().map(|s| s.to_string()).collect(),
+        external_terms: Vec::new(),
+        intro: String::new(),
+        path,
+        exists: false,
+        frontmatter_broken: false,
+    };
+    let text = match std::fs::read_to_string(&cfg.path) {
+        Ok(t) => t,
+        Err(_) => return cfg,
+    };
+    cfg.exists = true;
+
+    match split_frontmatter(&text) {
+        None => {
+            // 没有 frontmatter 也能当纯说明文档用
+            cfg.intro = text.trim_matches('\n').to_string();
+        }
+        Some((fm, body)) => {
+            cfg.intro = body;
+            match serde_yaml::from_str::<Yaml>(&fm) {
+                Ok(Yaml::Mapping(m)) => {
+                    if let Some(v) = yaml_str(&m, "title") {
+                        cfg.title = v;
+                    }
+                    if let Some(v) = yaml_str(&m, "subtitle") {
+                        cfg.subtitle = v;
+                    }
+                    if let Some(v) = yaml_str(&m, "repo_label") {
+                        cfg.repo_label = v;
+                    }
+                    if let Some(v) = yaml_list(&m, "external_terms") {
+                        cfg.external_terms = v;
+                    }
+                    if let Some(order) = yaml_list(&m, "origin_priority") {
+                        // 只认合法取值;漏写的接在后面,不会因为少写一个就排序不稳定
+                        let kept: Vec<String> =
+                            order.into_iter().filter(|o| VALID_ORIGIN.contains(&o.as_str())).collect();
+                        let mut prio = kept.clone();
+                        for d in DEFAULT_ORIGIN_PRIORITY {
+                            if !kept.iter().any(|k| k == d) {
+                                prio.push(d.to_string());
+                            }
+                        }
+                        cfg.origin_priority = prio;
+                    }
+                }
+                Ok(_) => cfg.frontmatter_broken = true,
+                Err(_) => cfg.frontmatter_broken = true,
+            }
+        }
+    }
+    cfg
+}
+
+pub fn to_json(c: &BoardConfig) -> Json {
+    json!({
+        "title": c.title,
+        "subtitle": c.subtitle,
+        "repo_label": if c.repo_label.is_empty() { c.title.clone() } else { c.repo_label.clone() },
+        "origin_priority": c.origin_priority,
+        "origins": c.origins,
+        "external_terms": c.external_terms,
+        "intro": c.intro,
+        "path": c.path.to_string_lossy(),
+        "exists": c.exists,
+        "frontmatter_broken": c.frontmatter_broken,
+    })
+}
