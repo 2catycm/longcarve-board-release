@@ -1,58 +1,107 @@
 #!/bin/sh
-# 雕龍簡 · LongCarve Board 启停脚本(幂等)。用法: ./board.sh up|up-api|restart-api|down|status
-# 端口可用 BOARD_PORT / FRONTEND_PORT 覆盖;卡片目录用 REVISION_CARDS_DIR。
+# Revision Board 启停脚本(幂等)。用法: ./board.sh up|down|status
 # agent 只需要后端(REST API, 端口 8787);前端看板(5188)是给人看的,可选。
 set -eu
 
 BOARD_DIR="$(cd "$(dirname "$0")" && pwd)"
-BACKEND_DIR="$BOARD_DIR/backend"
 FRONTEND_DIR="$BOARD_DIR/frontend"
-VENV="$BACKEND_DIR/.venv"
-BOARD_PORT="${BOARD_PORT:-8787}"
-FRONTEND_PORT="${FRONTEND_PORT:-5188}"
-API="http://127.0.0.1:$BOARD_PORT"
+API="http://127.0.0.1:8787"
 LOG_DIR="$BOARD_DIR/.logs"
+
+# 后端只有一套: revision_board/backend-rs(axum,带缓存与索引,
+# /api/issues 350ms -> 9ms)。原来的 Python(FastAPI)版已于 2026-09-26 归档到
+# revision_board/_archive/backend_python_20260926,端点 100% 覆盖,不再维护 ——
+# 新功能只改 Rust,别再去动归档那份。
+ARCHIVE_DIR="$BOARD_DIR/_archive/backend_python_20260926"
+RS_DIR="$BOARD_DIR/backend-rs"
+RS_BIN="$RS_DIR/target/release/board-rs"
+
+# 老脚本/老文档里还在写 BOARD_BACKEND=python:别让它静默失效,把话说清楚。
+if [ "${BOARD_BACKEND:-rust}" != "rust" ]; then
+    echo "board.sh: BOARD_BACKEND=${BOARD_BACKEND} 已不支持 —— Python 后端已归档,只剩 Rust 一套。" >&2
+    echo "          归档件在 $ARCHIVE_DIR/README.md;要回滚请用 git 把该 commit revert。" >&2
+    exit 2
+fi
+
+# 监听地址: 默认 0.0.0.0(局域网可访问); 只想本机访问时 BOARD_HOST=127.0.0.1 ./board.sh up
+HOST="${BOARD_HOST:-0.0.0.0}"
+API_PORT=8787
+WEB_PORT=5188
+
+# 本机第一个全局 IPv4, 仅用于打印可分享的地址
+lan_ip() {
+    ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -1
+}
 
 api_alive() {
     curl -s --max-time 2 "$API/api/stats" >/dev/null 2>&1
 }
 
+# 端口 8787 上现在跑的是不是 board-rs(给人一个明确口径:
+# 端口被别的东西占了时,status 会说 unknown 而不是假装后端在跑)
+running_backend() {
+    if ss -ltnp 2>/dev/null | grep ":8787 " | grep -q "board-rs"; then
+        echo "rust"
+    else
+        echo "unknown"
+    fi
+}
+
 backend_up() {
     if api_alive; then
-        echo "backend: already running at $API"
+        echo "backend: already running at $API ($(running_backend))"
         return 0
     fi
-    # 只判断文件存在不够: 目录被改名后 venv 里的 shebang 仍指向旧的绝对路径,
-    # 文件在但 exec 会 ENOENT。所以直接试跑一次,跑不起来就重建。
-    # venv 已 gitignore、是可再生产物,自愈交给脚本而不是让人手动删(参照 Makefile 的做法)。
-    if ! "$VENV/bin/uvicorn" --version >/dev/null 2>&1; then
-        [ -e "$VENV" ] && { echo "backend: venv 不可用(可能因目录改名), 重建..."; rm -rf "$VENV"; }
-        echo "backend: creating venv + installing deps..."
-        uv venv "$VENV"
-        uv pip install -p "$VENV/bin/python" "fastapi>=0.115" "uvicorn[standard]>=0.30" "pyyaml>=6"
+    rust_up
+}
+
+rust_up() {
+    if [ ! -x "$RS_BIN" ]; then
+        # 二进制不存在就现编(与 venv 自愈同一套思路: 编译产物是可再生产的)
+        echo "backend: 编译 Rust 后端(release,首次 1-2 分钟)..."
+        PATH="$HOME/.cargo/bin:$PATH"
+        export PATH
+        # 没有第二套可回退了(Python 版已归档):编译失败就直接失败,
+        # 别悄悄起一个行为可能不一致的旧实现。
+        if ! (cd "$RS_DIR" && cargo build --release); then
+            echo "backend: Rust 后端编译失败,没有可回退的实现(Python 版已归档到 $ARCHIVE_DIR)" >&2
+            return 1
+        fi
     fi
     mkdir -p "$LOG_DIR"
-    ( cd "$BACKEND_DIR"; nohup "$VENV/bin/uvicorn" app.main:app --port "$BOARD_PORT" \
+    ( cd "$RS_DIR"; nohup "$RS_BIN" --host "$HOST" --port "$API_PORT" \
         >"$LOG_DIR/backend.log" 2>&1 & echo $! > "$LOG_DIR/backend.pid" )
     for _ in 1 2 3 4 5 6 7 8 9 10; do
-        api_alive && { echo "backend: started at $API (log: $LOG_DIR/backend.log)"; return 0; }
+        api_alive && {
+            echo "backend: started [rust] on $HOST:$API_PORT (log: $LOG_DIR/backend.log)"
+            # Rust 后端没有 FastAPI 自带的 /docs(实测 404),给个一定能开的接口
+            [ "$HOST" = "127.0.0.1" ] || echo "backend: LAN -> http://$(lan_ip):$API_PORT/api/stats"
+            return 0
+        }
         sleep 1
     done
-    echo "backend: FAILED to start, see $LOG_DIR/backend.log" >&2
+    echo "backend: FAILED to start [rust], see $LOG_DIR/backend.log" >&2
     tail -5 "$LOG_DIR/backend.log" >&2 || true
     return 1
 }
 
 frontend_up() {
-    if curl -s --max-time 2 "http://127.0.0.1:$FRONTEND_PORT" >/dev/null 2>&1; then
-        echo "frontend: already running at http://127.0.0.1:$FRONTEND_PORT"
+    if curl -s --max-time 2 "http://127.0.0.1:$WEB_PORT" >/dev/null 2>&1; then
+        echo "frontend: already running at http://127.0.0.1:$WEB_PORT"
         return 0
     fi
     [ -d "$FRONTEND_DIR/node_modules" ] || ( cd "$FRONTEND_DIR" && npm install )
     mkdir -p "$LOG_DIR"
-    ( cd "$FRONTEND_DIR"; nohup npx vite --port "$FRONTEND_PORT" --host 127.0.0.1 \
+    # IDE 会话会通过 NODE_OPTIONS 注入 safe-delete shim,把 fs.rm 改成"移到回收站"。
+    # Vite 预构建依赖时必须 fs.rm 掉 node_modules/.vite 旧缓存;而该 shim 的回收站
+    # /tmp/codebuddy-safe-delete-bulk 是多用户机器上别人建的目录,常不可写(EACCES),
+    # 于是抛异常直接打死 Vite 主进程 -> 5188 掉线(2026-09-25 加 react-query 时实测)。
+    # 常驻 dev server 不需要这种会话级的删除保护,对它单独关掉;后端是 Rust,不受影响。
+    ( cd "$FRONTEND_DIR"; CODEBUDDY_SAFE_DELETE_ENABLED=0 \
+        nohup npx vite --port "$WEB_PORT" --host "$HOST" \
         >"$LOG_DIR/frontend.log" 2>&1 & echo $! > "$LOG_DIR/frontend.pid" )
-    echo "frontend: starting at http://127.0.0.1:$FRONTEND_PORT (log: $LOG_DIR/frontend.log)"
+    echo "frontend: starting, listening on $HOST:$WEB_PORT (log: $LOG_DIR/frontend.log)"
+    [ "$HOST" = "127.0.0.1" ] || echo "frontend: LAN -> http://$(lan_ip):$WEB_PORT"
 }
 
 down_one() {
@@ -81,52 +130,58 @@ down_one() {
     [ "$stopped" -eq 1 ] || echo "$name: not running"
 }
 
-# 首次接入一个论文项目时用: 把模板卡片与 BOARD.md 铺到卡片目录(已存在的不覆盖)。
+# 首次接入一个论文项目时用: 把 BOARD.md 模板与示例卡铺到卡片目录(已存在的不覆盖)。
+# 没给 REVISION_CARDS_DIR 时就用本仓默认位置 —— 一个仓里跑一套看板的常态下,
+# 不必先去记住一个环境变量。
 init_cards() {
-    if [ -z "${REVISION_CARDS_DIR:-}" ]; then
-        echo "init: 请先设 REVISION_CARDS_DIR 指向本项目的卡片目录" >&2
-        return 2
-    fi
-    cards="$REVISION_CARDS_DIR"
+    cards="${REVISION_CARDS_DIR:-$(dirname "$BOARD_DIR")/revision_plan/cards}"
     board_md="$(dirname "$cards")/BOARD.md"
     mkdir -p "$cards"
     if [ -e "$board_md" ]; then
         echo "init: $board_md 已存在, 跳过"
     else
         cp "$BOARD_DIR/templates/BOARD.md" "$board_md"
-        echo "init: 写入 $board_md (改这个文件就改看板标题与说明)"
+        echo "init: 写入 $board_md (改这个文件就改看板抬头、副标、来源排序、外部论文关键词)"
     fi
     if [ -n "$(find "$cards" -name '*.md' -print -quit 2>/dev/null)" ]; then
         echo "init: $cards 里已有卡片, 不铺模板卡"
-    else
-        cp -R "$BOARD_DIR/templates/cards/." "$cards"/
-        echo "init: 已铺入模板示例卡(读完可删):"
-        find "$cards" -name '*.md' | sed 's|^|  |'
+        return 0
     fi
+    cp -R "$BOARD_DIR/templates/cards/." "$cards"/
+    echo "init: 已铺入模板示例卡(读完可删):"
+    find "$cards" -name '*.md' | sed 's|^|  |'
 }
 
 case "${1:-status}" in
+    # 首次接入一个论文项目时用: 把 BOARD.md 模板与示例卡铺到卡片目录(已存在的不覆盖)。
+    # 卡片目录默认就是本仓的 revision_plan/cards;要用别处就先 export REVISION_CARDS_DIR。
     init)     init_cards ;;
     up)       backend_up; frontend_up ;;
     up-api)   backend_up ;;
-    down)     down_one backend "$BOARD_PORT"; down_one frontend "$FRONTEND_PORT" ;;
+    down)     down_one backend 8787; down_one frontend 5188 ;;
     restart-api)
-        down_one backend "$BOARD_PORT"
+        down_one backend 8787
         for _ in 1 2 3 4 5 6 7 8 9 10; do
             api_alive || break
             sleep 1
         done
         backend_up
         ;;
+    build-rs)
+        PATH="$HOME/.cargo/bin:$PATH"
+        export PATH
+        (cd "$RS_DIR" && cargo build --release)
+        ;;
     status)
         if api_alive; then
-            echo "backend: UP at $API"
+            echo "backend: UP at $API ($(running_backend))"
             curl -s "$API/api/stats"; echo
         else
             echo "backend: DOWN"
         fi
-        curl -s --max-time 2 "http://127.0.0.1:$FRONTEND_PORT" >/dev/null 2>&1 \
-            && echo "frontend: UP at http://127.0.0.1:$FRONTEND_PORT" || echo "frontend: DOWN"
+        curl -s --max-time 2 "http://127.0.0.1:$WEB_PORT" >/dev/null 2>&1 \
+            && echo "frontend: UP at http://127.0.0.1:$WEB_PORT" || echo "frontend: DOWN"
+        echo "LAN access: http://$(lan_ip):$WEB_PORT (board) / http://$(lan_ip):$API_PORT/api/stats (API)"
         ;;
-    *) echo "usage: $0 init|up|up-api|restart-api|down|status" >&2; exit 2 ;;
+    *) echo "usage: $0 init|up|up-api|restart-api|down|status|build-rs" >&2; exit 2 ;;
 esac

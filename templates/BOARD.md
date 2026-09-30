@@ -11,6 +11,11 @@ origin_priority:
   - human_meeting_ai_summary  # 人类会议/口述, 由 AI 总结录入
   - ai_review_bench           # 自动审稿子系统的产出
   - agent_self_check          # agent 自查发现
+# 可选: 本项目允许哪些 origin 取值(配了就以此为准,不配就是内置的九档)。
+# origins: [human_direct, human_agent_dialog, ai_review_bench, agent_self_check]
+# 可选: 判定"这是别人论文里的编号"的项目术语(别人家的方法名/数据集名)。
+# 写在数据里而不是代码里: 换个论文项目它就不成立,不该进 git 管的代码。
+# external_terms: [某个模型名, 某个数据集名]
 ---
 
 # 这块看板是干什么的
