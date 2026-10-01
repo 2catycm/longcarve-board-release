@@ -11,6 +11,7 @@ mod ai_commit;
 mod ai_fill;
 mod api;
 mod board;
+mod doctor;
 mod focus;
 mod handlers;
 mod model;
@@ -89,6 +90,13 @@ async fn main() {
     let timelines_dir = std::env::var("REVISION_TIMELINES_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| root.join("revision_plan").join("timelines"));
+    // 编号体检: `board-rs doctor [--fix]`(见 ./board.sh doctor)。
+    // 走完就退出,不起来服务。
+    if args.iter().any(|a| a == "doctor") {
+        let fix = args.iter().any(|a| a == "--fix");
+        std::process::exit(doctor::run(&cards_dir, fix));
+    }
+
     let focus_path = std::env::var("BOARD_FOCUS_FILE")
         .map(PathBuf::from)
         .unwrap_or_else(|_| cards_dir.parent().unwrap_or(&root).join(".board_focus.json"));

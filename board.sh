@@ -179,6 +179,18 @@ case "${1:-status}" in
         done
         backend_up
         ;;
+    # 编号体检: 缺号 / 撞号 / 文件名前缀与 id 不一致(见卡 #483)。
+    # 撞号只报不动手 —— 哪张卡留原号要人定,回链写在 git 提交里改不了。
+    doctor)
+        if [ ! -x "$RS_BIN" ]; then
+            echo "doctor: 后端二进制不存在,先编译…" >&2
+            PATH="$HOME/.cargo/bin:$PATH"
+            export PATH
+            (cd "$RS_DIR" && cargo build --release) || exit 1
+        fi
+        shift
+        "$RS_BIN" doctor "$@"
+        ;;
     build-rs)
         PATH="$HOME/.cargo/bin:$PATH"
         export PATH
@@ -195,5 +207,5 @@ case "${1:-status}" in
             && echo "frontend: UP at http://127.0.0.1:$WEB_PORT" || echo "frontend: DOWN"
         echo "LAN access: http://$(lan_ip):$WEB_PORT (board) / http://$(lan_ip):$API_PORT/api/stats (API)"
         ;;
-    *) echo "usage: $0 init|up|up-api|restart-api|down|status|build-rs" >&2; exit 2 ;;
+    *) echo "usage: $0 init|up|up-api|restart-api|down|status|build-rs|doctor" >&2; exit 2 ;;
 esac

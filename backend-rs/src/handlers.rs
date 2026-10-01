@@ -1198,7 +1198,7 @@ pub async fn stats(State(state): State<Arc<AppState>>, Query(q): Query<HashMap<S
             Json::Array(
                 snap.problems
                     .iter()
-                    .map(|p| json!({ "path": p.path, "reason": p.reason }))
+                    .map(|p| json!({ "path": p.path, "reason": p.reason, "fatal": p.fatal }))
                     .collect(),
             ),
         );
