@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { api } from './api.js'
 import { buildBrief } from './brief.js'
 import { renderMd } from './md.js'
+import { renderMermaids } from './mermaid-render.js'
 import { findMentions, buildLabelIndex, resolveMention, applyReplacement, numberFor } from './refs.js'
 import { startNoise, stopNoise } from './noise.js'
 import { queryClient, ISSUES, TIMELINES, BOARD, statsKey, patchLocalIssue } from './boardQuery.js'
@@ -927,6 +928,11 @@ function Drawer({ issueId, byId, refresh, onClose, onOpen, onShowRaw, onCopyRaw,
   }, [refPop])
   const [depInput, setDepInput] = useState('')
   const [subInput, setSubInput] = useState('')
+  // mermaid: 正文渲染后把 .mermaid-pending 占位节点渲成 SVG
+  const descMdRef = useRef(null)
+  useEffect(() => {
+    if (descMdRef.current) renderMermaids(descMdRef.current)
+  }, [issue?.body])
   const [shaInput, setShaInput] = useState('')
   const [msgInput, setMsgInput] = useState('')
   const [bodyDraft, setBodyDraft] = useState(null)
@@ -1155,7 +1161,7 @@ function Drawer({ issueId, byId, refresh, onClose, onOpen, onShowRaw, onCopyRaw,
           {bodyDraft === null ? (
             <>
               {issue.body
-                ? <div className="desc-md" onClick={onDescClick} dangerouslySetInnerHTML={{ __html: renderMd(issue.body) }} />
+                ? <div className="desc-md" ref={descMdRef} onClick={onDescClick} dangerouslySetInnerHTML={{ __html: renderMd(issue.body) }} />
                 : <div className="muted">(空)</div>}
               <div className="inline-form"><button onClick={() => setBodyDraft(issue.body)}>编辑描述</button></div>
             </>

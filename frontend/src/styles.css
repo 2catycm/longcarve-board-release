@@ -1477,3 +1477,11 @@ button.fold-all { font-family: var(--serif); font-size: 12px; padding: 4px 10px;
   .undo-toast { bottom: 140px; }
   .field-row label { min-width: 48px; }
 }
+
+/* ── mermaid 流程图 (实验卡/算法卡数据链路图) ──────────────── */
+.mermaid-pending { margin: 0.8em 0; padding: 14px; background: #0f1017; border: 1px solid rgba(200,164,77,.25); border-radius: 8px; overflow-x: auto; text-align: center; }
+.mermaid-pending.mermaid-done { background: #0f1017; }
+.mermaid-pending svg { max-width: 100%; height: auto; }
+.mermaid-src-tag { font-size: 10.5px; color: #c8a44d; text-align: left; margin-bottom: 6px; font-family: var(--mono, monospace); }
+.mermaid-src { text-align: left; color: #cfcabb; font-size: 11.5px; white-space: pre-wrap; margin: 0; background: none; }
+.mermaid-err { background: #2a1416; color: #f0b0b0; padding: 10px; border-radius: 6px; font-size: 11px; white-space: pre-wrap; text-align: left; }
