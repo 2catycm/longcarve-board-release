@@ -10,7 +10,7 @@
 - 每张卡 = `<cards_dir>/<批次>/<id>_<标题>.md`,YAML frontmatter 记元信息
   (状态/优先级/模式/依赖/commit 回链),正文即任务描述与验收标准;
 - 后端(**Rust/axum**, 8787)不持有任何私有状态,每个请求直接读写这些文件;
-- 前端(React, 5188)展示并编辑同一批文件,**双向同步**:
+- 前端(React, 8788)展示并编辑同一批文件,**双向同步**:
   编辑器里改文件 → 前端 5s 轮询可见;前端里改 → 立刻写回磁盘;
 - 完成条件由 API 强制:标 `done` 前必须有 commit 回链,实验卡还必须有 `verdict`。
 
@@ -19,18 +19,20 @@
 > 2026-08 抽仓时是 Python/FastAPI 实现;2026-09 换成 Rust(axum),Python 版已归档到
 > `deprecated/backend_python_20260805/`。新功能一律改 Rust,别再去动归档那份。
 
-## 启动(统一走 board.sh,幂等,可重复执行)
+## 启动(统一走 board.sh,生命周期由 pm2 托管,幂等)
 
 ```bash
 ./board.sh init       # 首次接入一个论文项目: 铺 BOARD.md 与三张示例卡
-./board.sh up-api     # 只起后端 API(agent 用这个)
-./board.sh up         # 后端 + 前端看板(人看, http://127.0.0.1:5188)
-./board.sh status     # 健康检查
-./board.sh build-rs   # 改了 backend-rs/src 之后重编
-./board.sh down       # 停止
+./board.sh start      # 起后端 API(8787) + 前端看板(8788),默认 0.0.0.0 局域网可访问
+./board.sh status     # pm2 进程表 + 健康探活
+./board.sh restart    # 重启两个进程
+./board.sh stop       # 停止
+./board.sh logs       # 跟踪日志(logs api | logs web 看单个)
+./board.sh build      # 改了 backend-rs/src 之后重编 Rust 并重启后端
 ```
 
-- 默认监听 `0.0.0.0`(局域网可直接访问);只想本机访问时 `BOARD_HOST=127.0.0.1 ./board.sh up`。
+- 进程由 **pm2** 托管:崩溃自动拉起(watchdog)、日志轮转、`status` 可查。前端 Vite 的 HMR 热更新不受影响 —— pm2 只管"进程活没活着",改前端代码直接热更新、无需 restart。
+- 默认监听 `0.0.0.0`(局域网可直接访问);只想本机访问时 `BOARD_HOST=127.0.0.1 ./board.sh start`。
 - 依赖缺失时脚本自动构建: Rust 走 `cargo build --release`,前端走 npm。
   **不要自己起 uvicorn/cargo/vite。**
 - Rust 后端没有 FastAPI 自带的 `/docs`,端点速查看 `PROTOCOL.md` 的第 3 节,
@@ -66,7 +68,7 @@ external_terms: [某个模型名]
 | --- | --- | --- |
 | `REVISION_CARDS_DIR` | 卡片根目录 | 所在仓根的 `revision_plan/cards/` |
 | `BOARD_PORT` | 后端端口 | `8787` |
-| `FRONTEND_PORT` | 前端端口 | `5188` |
+| `FRONTEND_PORT` | 前端端口 | `8788` |
 | `BOARD_HOST` | 监听地址 | `0.0.0.0` |
 | `BOARD_REPO_ROOT` | 仓库根(找 `output/`、`AGENTS.md` 用的上游路径) | 后端所在的父仓根 |
 
@@ -78,13 +80,35 @@ external_terms: [某个模型名]
 git submodule add https://github.com/2catycm/longcarve-board.git longcarve/board
 export REVISION_CARDS_DIR="$PWD/revision_plan/cards"
 ./longcarve/board/board.sh init      # 铺 BOARD.md 与三张示例卡(已存在的不覆盖)
-./longcarve/board/board.sh up-api
+./longcarve/board/board.sh start
 ```
 
 `init` 铺进去的三张示例卡分别演示"怎么用这块看板"、"需要人拍板的取舍卡怎么处理"、
 "实验卡为什么必须填 verdict",读完可以直接删。
 
 改动落在 submodule 里时,commit 回链加 `repo` 字段记挂载点,API 按 `(repo, sha)` 去重。
+
+## 从 markdown 文件建卡(编辑好一个 .md 直接成卡)
+
+想先在编辑器里把卡写顺、再一键建卡?`POST /api/issues` 除了逐字段 JSON,还认两种入参:
+
+- `path`:服务端可读的 `.md` 路径
+- `markdown`:内联 markdown 文本
+
+规则:frontmatter 字段作**默认值**,请求体里显式给的同名字段**优先**(文件里写一半、
+建卡时补另一半);正文落到卡片 body;缺标题就从正文第一个 `# 一级标题`(或首行文本)推断;
+`id` 永远由后端分配,不接受文件里指定。缺必要元信息不拦着建卡,响应里带一个
+`meta_warnings` 数组提示你补(origin/priority/mode/group/source)。
+
+```bash
+# CLI(skill 里的 board_card.py,无需记端点)
+S=.claude/skills/revision-board-cards/board_card.py
+python3 $S from-md draft.md                              # 一个 md 成卡
+python3 $S from-md draft.md --priority P0 --origin human_direct --group 30_x
+```
+
+前端「快速新建」栏也多了一个「markdown 文件路径」输入框:填路径、回车即建卡
+(标题可留空),有缺省项会 toast 提示补充。
 
 ## 除了看板,它还管这些
 
