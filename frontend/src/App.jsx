@@ -27,6 +27,7 @@ const STATUS_COLUMNS = [
 const NAV_VIEWS = [
   ['board', '看板', 'Board'],
   ['today', '今日', 'Today'],
+  ['knowledge', '知识文档', 'Knowledge'],
   ['pomodoro', '番茄钟', 'Pomodoro'],
   ['docs', '文档', 'Docs'],
 ]
@@ -138,18 +139,21 @@ const ORIGIN_HINT = {
 const ORIGIN_RANK = { human_l1: 0, human_l2: 1, agent: 2 }
 const originRank = (issue) => ORIGIN_RANK[issue?.origin] ?? 2
 const isHuman = (issue) => originRank(issue) < 2
-// 需求类型两档(老板 2026-09-25 定义,卡 #405):
+// 需求类型三档(老板 2026-09-25 定义,卡 #405;doc 为 2026-10-05 新增):
 //   paper = 论文需求: 改正文/附录/图表、跑实验、写 rebuttal —— 看板的主业,默认显示。
 //   dev   = 开发需求: 雕龙看板自身、工具链、仓库基建,与论文内容无关,默认隐藏。
+//   doc   = 知识文档: 算法定义/方法论文档,不是任务,不占看板列,在顶部「知识文档」视图单独看。
 // 名字不能叫 KIND_LABEL: 番茄记录那块已经有一个(日志类型),会撞。
-const NEED_LABEL = { paper: '论文需求', dev: '开发需求' }
+const NEED_LABEL = { paper: '论文需求', dev: '开发需求', doc: '知识文档' }
 const NEED_HINT = {
   paper: '论文需求: 改正文/附录/图表、跑实验、写 rebuttal。看板的主业,始终显示。',
   dev: '开发需求: 雕龙看板自身、工具链、仓库基建,与论文内容无关。默认隐藏,点顶部「开发需求」开关才显示。',
+  doc: '知识文档: 算法定义/方法论文档,不是任务。不进看板列,在顶部「知识文档」视图单独查看。',
 }
 // 老卡没有 kind 字段 → 一律按论文需求处理
-const kindOf = (issue) => (issue?.kind === 'dev' ? 'dev' : 'paper')
+const kindOf = (issue) => (issue?.kind === 'dev' ? 'dev' : issue?.kind === 'doc' ? 'doc' : 'paper')
 const isDev = (issue) => kindOf(issue) === 'dev'
+const isDoc = (issue) => kindOf(issue) === 'doc'
 // 论文部位(对应 sections/*.tex 的结构)
 const SECTION_LABEL = {
   abstract: '摘要',
@@ -1047,7 +1051,7 @@ function Drawer({ issueId, byId, refresh, onClose, onOpen, onShowRaw, onCopyRaw,
             <select
               value={kindOf(issue)}
               onChange={(e) => act(() => api.patchIssue(issue.id, { kind: e.target.value }))}
-              title="开发需求(看板自身/工具链/基建)默认不显示在看板上,标成它才藏起来"
+              title="论文需求/开发需求/知识文档;知识文档不是任务,不进看板列,在「知识文档」视图查看"
             >
               {Object.entries(NEED_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
             </select>
@@ -1663,6 +1667,57 @@ function TodayView({ issues, byId, onOpen, onToggle, onReject, onPomo }) {
   )
 }
 
+// 知识文档视图: kind=doc 的算法定义/方法论文档,不是任务,不进看板列。
+// done/doing 正常展示(不加删除线 —— 文档"完成"代表定稿有效,不是任务消失);
+// rejected = 已被新版本替代的过时文档,单独归档弱化展示。点击走既有抽屉看全文。
+function DocRow({ issue, onOpen }) {
+  return (
+    <div className={`kb-row ${issue.status === 'rejected' ? 'kb-row-stale' : ''}`} onClick={() => onOpen(issue.id)}>
+      <span className="q-id">#{issue.id}</span>
+      <span className="kb-title">{issue.title}</span>
+      <span className="kb-meta">
+        {issue.section && <Badge cls="section-badge">§{SECTION_LABEL[issue.section] || issue.section}</Badge>}
+        <Badge cls={issue.priority.toLowerCase()}>{issue.priority}</Badge>
+        {issue.status === 'doing' && <Badge cls="kb-st-drafting" title="仍在编写中">编写中</Badge>}
+        {issue.status === 'done' && <Badge cls="kb-st-valid" title="内容定稿,当前有效">有效</Badge>}
+        {issue.status === 'rejected' && <Badge cls="kb-st-stale" title="已被新版本替代,仅留档">已作废</Badge>}
+      </span>
+    </div>
+  )
+}
+
+function KbSection({ id, title, hint, items, empty, onOpen }) {
+  return (
+    <section className="today-section">
+      <Fold id={`kb-${id}`} title={title} summary={hint ? `${items.length} 篇 · ${hint}` : `${items.length} 篇`} narrowCollapse={false}>
+        {items.length === 0
+          ? <div className="today-empty">{empty}</div>
+          : items.map((i) => <DocRow key={i.id} issue={i} onOpen={onOpen} />)}
+      </Fold>
+    </section>
+  )
+}
+
+function KnowledgeView({ issues, onOpen }) {
+  const docs = useMemo(() => issues.filter(isDoc).sort((a, b) => a.id - b.id), [issues])
+  const doing = docs.filter((i) => i.status === 'todo' || i.status === 'doing')
+  const done = docs.filter((i) => i.status === 'done')
+  const stale = docs.filter((i) => i.status === 'rejected')
+  return (
+    <div className="knowledge-view">
+      <div className="kb-summary">
+        共 {docs.length} 篇知识文档 · 有效 {doing.length + done.length} 篇 · 已作废 {stale.length} 篇
+        <span className="muted"> · 点卡片可查看全文(含算法伪代码与流程图)</span>
+      </div>
+      <KbSection id="active" title="进行中" items={doing} empty="没有进行中的文档" onOpen={onOpen} />
+      <KbSection id="done" title="已定稿" items={done} empty="暂无定稿文档" onOpen={onOpen} />
+      <KbSection id="stale" title="已作废" items={stale} empty="没有过时文档" onOpen={onOpen} />
+    </div>
+  )
+}
+
+/* ---------------- 身份: 不鉴权,只记名字 ----------------
+
 /* ---------------- 身份: 不鉴权,只记名字 ----------------
    默认游客;右上角点一下填个名字,存进 cookie(1 年),下次打开还是你。
    目前它的唯一作用就是"界面上知道现在是谁",不参与任何后端判断 ——
@@ -1979,6 +2034,8 @@ export default function App() {
   const [filterKind, setFilterKind] = useState('')  // '' = 跟随顶部开关;paper / dev = 只看这一类
   const [search, setSearch] = useState('')
   const [newTitle, setNewTitle] = useState('')
+  // 从 markdown 文件路径建卡(服务端可读的路径):填了就优先用它,标题可留空
+  const [newMdPath, setNewMdPath] = useState('')
   const [newMode, setNewMode] = useState('text_simple')
   const [newPriority, setNewPriority] = useState('P1')
   const [newGroup, setNewGroup] = useState('90_inbox')
@@ -2140,9 +2197,10 @@ export default function App() {
 
   // byId 用全量: 抽屉里的父子/依赖链接要能解析到被隐藏的开发卡
   const byId = useMemo(() => Object.fromEntries(issues.map((i) => [i.id, i])), [issues])
-  // 看板/今日/聚焦只吃「可见的那批」: 默认 = 论文需求,开了开关才含开发需求
-  const scoped = useMemo(() => (showDev ? issues : issues.filter((i) => !isDev(i))), [issues, showDev])
+  // 看板/今日/聚焦只吃「可见的那批」: 默认 = 论文需求,开了开关才含开发需求;知识文档不是任务,始终不进任务流,单独在「知识文档」视图查看
+  const scoped = useMemo(() => issues.filter((i) => (showDev || !isDev(i)) && kindOf(i) !== 'doc'), [issues, showDev])
   const devCount = useMemo(() => issues.filter(isDev).length, [issues])
+  const docCount = useMemo(() => issues.filter(isDoc).length, [issues])
   const groups = useMemo(() => [...new Set(scoped.map((i) => i.group).filter(Boolean))].sort(), [scoped])
   const milestones = useMemo(() => [...new Set(scoped.map((i) => i.milestone).filter(Boolean))].sort(), [scoped])
   const nearestDeadline = useMemo(() => {
@@ -2200,6 +2258,7 @@ export default function App() {
   // 收起筛选器也要看得见「开发需求被藏了几张」,否则人会以为卡丢了
   const filterSummary = `${activeFilters ? `${activeFilters} 项生效 · ` : ''}${visible.length}/${scoped.length} 张`
     + (showDev ? ' · 含开发需求' : (devCount ? ` · 隐藏开发 ${devCount}` : ''))
+    + (docCount ? ` · 知识文档 ${docCount}(见「知识文档」视图)` : '')
 
   // 完成/退回: 成功后可 6 秒内撤销;被完成条件拦下时弹窗说清原因并给出出路
   // mode: 'commit'(常规) | 'defer'(稍后补 commit) | 'record'(纯记录卡免 commit)
@@ -2366,21 +2425,31 @@ export default function App() {
   }
 
   const createIssue = () => {
-    if (!newTitle.trim()) return
-    api.createIssue({
-      title: newTitle.trim(), mode: newMode, priority: newPriority, group: newGroup,
-      origin: newOrigin, kind: newKind,
-    })
-      .then(() => {
+    const path = (newMdPath || '').trim()
+    // 从 markdown 文件路径建卡:标题可留空(后端从文件 frontmatter / 第一个 # 推断)
+    if (!path && !newTitle.trim()) return
+    const payload = path
+      ? { path, mode: newMode, priority: newPriority, group: newGroup, origin: newOrigin, kind: newKind }
+      : { title: newTitle.trim(), mode: newMode, priority: newPriority, group: newGroup, origin: newOrigin, kind: newKind }
+    api.createIssue(payload)
+      .then((card) => {
         setNewTitle('')
+        setNewMdPath('')
         refresh()
-        notify(
-          newKind === 'dev' && !showDev
-            ? '已建开发需求卡(默认隐藏,点「开发需求」开关才看得见)'
-            : newOrigin === 'agent'
-              ? '已建 AI 问题卡(未确认,需人核实后再动手)'
-              : `已建${ORIGIN_SHORT[newOrigin]}卡: ${newTitle.trim()}`,
-        )
+        const warns = (card && card.meta_warnings) || []
+        if (warns.length) {
+          notify(`已建 #${card.id}:${card.title || ''} · 建议补充 ${warns.length} 项元信息(见卡片)`)
+        } else {
+          notify(
+            newKind === 'dev' && !showDev
+              ? '已建开发需求卡(默认隐藏,点「开发需求」开关才看得见)'
+              : newOrigin === 'agent'
+                ? '已建 AI 问题卡(未确认,需人核实后再动手)'
+                : path
+                  ? `已从 markdown 建卡: ${card?.title || path}`
+                  : `已建${ORIGIN_SHORT[newOrigin]}卡: ${newTitle.trim()}`,
+          )
+        }
       })
       .catch((e) => setError(e.message))
   }
@@ -2519,10 +2588,10 @@ export default function App() {
             <select
               value={filterKind}
               onChange={(e) => setFilterKind(e.target.value)}
-              title="默认是论文需求(开发需求在顶部开关里单独开);开了开发需求后可以只看这一类"
+              title="默认是论文需求(开发需求在顶部开关里单独开);知识文档不进看板,在「知识文档」视图查看"
             >
               <option value="">全部需求类型</option>
-              {Object.entries(NEED_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+              {Object.entries(NEED_LABEL).filter(([k]) => k !== 'doc').map(([k, v]) => <option key={k} value={k}>{v}</option>)}
             </select>
           </div>
           </Fold>
@@ -2545,6 +2614,9 @@ export default function App() {
       )}
 
       {view === 'docs' && <DocsView notify={notify} />}
+
+      {/* 知识文档视图: kind=doc 的卡片单独展示,不混入看板任务流 */}
+      {view === 'knowledge' && <KnowledgeView issues={issues} onOpen={setOpenId} />}
 
       {view === 'board' && (
         <>
@@ -2593,10 +2665,14 @@ export default function App() {
         })}
       </div>
 
-      <Fold id="newissue" className="fold-newissue" title="快速新建" en="New Card" summary="回车或点创建">
+      <Fold id="newissue" className="fold-newissue" title="快速新建" en="New Card" summary="回车或点创建 · 可传 markdown 文件路径">
       <div className="new-issue-bar">
         <input placeholder="快速新建 issue(回车或点创建)" value={newTitle}
           onChange={(e) => setNewTitle(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && createIssue()} />
+        <input placeholder="或 markdown 文件路径(回车建卡,标题可留空)" value={newMdPath}
+          title="服务端可读的 .md 路径: frontmatter 作默认元信息,正文作卡片内容,缺标题从第一个 # 推断"
+          onChange={(e) => setNewMdPath(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && createIssue()} />
         <select value={newGroup} onChange={(e) => setNewGroup(e.target.value)}>
           {[...new Set(['90_inbox', ...groups])].map((g) => <option key={g} value={g}>{groupLabel(g)}</option>)}

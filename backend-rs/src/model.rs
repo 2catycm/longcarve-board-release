@@ -28,7 +28,9 @@ pub const VALID_ORIGIN: [&str; 9] = [
     "agent_self_check",
 ];
 pub const DEFAULT_ORIGIN: &str = "agent";
-pub const VALID_KIND: [&str; 2] = ["paper", "dev"];
+// kind 第三档 doc = 知识文档(算法定义等共享知识): 不进看板任务列/任务队列,
+// 在前端「知识文档」视图按文档生命周期展示(done=定稿在任, rejected=已过期被新文档取代)
+pub const VALID_KIND: [&str; 3] = ["paper", "dev", "doc"];
 pub const DEFAULT_KIND: &str = "paper";
 pub const VALID_SECTIONS: [&str; 10] = [
     "abstract", "intro", "related_work", "method", "experiments", "conclusion", "appendix",

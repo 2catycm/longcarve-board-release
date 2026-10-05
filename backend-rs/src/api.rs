@@ -162,6 +162,7 @@ pub fn compute_stats(apis: &Vec<Json>, all_apis: &Vec<Json>) -> Json {
     let kind_count = json!({
         "paper": all_apis.iter().filter(|a| a["kind"] == json!("paper")).count(),
         "dev": all_apis.iter().filter(|a| a["kind"] == json!("dev")).count(),
+        "doc": all_apis.iter().filter(|a| a["kind"] == json!("doc")).count(),
     });
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let now = chrono::Local::now();
@@ -284,6 +285,10 @@ pub fn compute_next(
     for id in &snap.order {
         let a = card_to_api(snap.cards[id].as_ref(), snap, cards_dir);
         if jstr(&a["status"]).unwrap_or("") != "todo" {
+            continue;
+        }
+        // 知识文档(kind=doc)不是任务,永不进入待办队列
+        if a["kind"] == json!("doc") {
             continue;
         }
         if a["kind"] != json!("paper") && !include_dev {
