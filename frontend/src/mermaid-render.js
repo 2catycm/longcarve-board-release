@@ -6,10 +6,10 @@ let _loading = null
 async function getMermaid() {
   if (_mermaid) return _mermaid
   if (!_loading) {
-    // 用变量名绕过 vite 的静态依赖解析: mermaid 未安装时 build 不致硬失败,
-    // 运行时 import 抛错则走降级 (显示源码)。
-    const mod = 'mermaid'
-    _loading = import(/* @vite-ignore */ mod).then((m) => {
+    // mermaid 已是声明依赖(package.json), 直接静态说明符动态 import —— 让 vite
+    // 预打包并解析; 浏览器无法解析裸模块名, 以前用 @vite-ignore 绕过静态分析反而
+    // 导致运行时 import('mermaid') 必然抛错, 一直走降级(只显示源码)。
+    _loading = import('mermaid').then((m) => {
       const mm = m.default || m
       mm.initialize({
         startOnLoad: false,

@@ -1486,6 +1486,22 @@ button.fold-all { font-family: var(--serif); font-size: 12px; padding: 4px 10px;
 .mermaid-src { text-align: left; color: #cfcabb; font-size: 11.5px; white-space: pre-wrap; margin: 0; background: none; }
 .mermaid-err { background: #2a1416; color: #f0b0b0; padding: 10px; border-radius: 6px; font-size: 11px; white-space: pre-wrap; text-align: left; }
 
+/* ── LaTeX 伪代码 (pseudocode.js 渲染的算法块) ──────────────── */
+.pseudocode-pending { margin: 0.8em 0; padding: 14px 16px; background: #0f1017; border: 1px solid rgba(200,164,77,.25); border-radius: 8px; overflow-x: auto; }
+.pseudocode-pending.pseudocode-done { color: #e8e6df; }
+/* pseudocode.js 默认深色文字(浅底设计); 看板是暗色主题, 强制改成浅色文字 */
+.pseudocode-pending .ps-root,
+.pseudocode-pending .ps-algorithm { color: #e8e6df; font-size: 13px; }
+.pseudocode-pending .ps-algorithm.with-caption .ps-line.ps-caption { color: #c8a44d; border-bottom: 1px solid rgba(200,164,77,.3); }
+.pseudocode-pending .ps-keyword { color: #c8a44d; font-weight: 700; }
+.pseudocode-pending .ps-comment { color: #8a8676; }
+.pseudocode-pending .ps-linenum { color: #6b6a5e; }
+.pseudocode-pending .katex { color: #e8e6df; }
+.pseudocode-src-tag { font-size: 10.5px; color: #c8a44d; margin-bottom: 6px; font-family: var(--mono, monospace); }
+.pseudocode-src { color: #cfcabb; font-size: 11.5px; white-space: pre-wrap; margin: 0; background: none; }
+.pseudocode-err { background: #2a1416; color: #f0b0b0; padding: 10px; border-radius: 6px; font-size: 11px; white-space: pre-wrap; }
+
+
 /* ── 知识文档视图 (kind=doc) ────────────── */
 .knowledge-view { display: flex; flex-direction: column; gap: 12px; }
 .kb-summary { font-size: 13px; color: var(--ink-soft); padding: 2px 4px; }

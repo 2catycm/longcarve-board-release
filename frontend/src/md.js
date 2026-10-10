@@ -86,6 +86,13 @@ export function renderMd(src) {
           ? btoa(unescape(encodeURIComponent(buf.join('\n'))))
           : esc(buf.join('\n'))
         out.push(`<div class="mermaid-pending" data-mermaid="${b64}"></div>`)
+      } else if (lang === 'latex' || lang === 'pseudocode') {
+        // latex/pseudocode 围栏(算法伪代码): 输出占位节点, 由 App 侧的
+        // renderPseudocode() 用 pseudocode.js 渲染成 HTML。同样 base64 传源码。
+        const b64 = typeof btoa === 'function'
+          ? btoa(unescape(encodeURIComponent(buf.join('\n'))))
+          : esc(buf.join('\n'))
+        out.push(`<div class="pseudocode-pending" data-pseudocode="${b64}"></div>`)
       } else {
         out.push(`<pre><code>${esc(buf.join('\n'))}</code></pre>`)
       }

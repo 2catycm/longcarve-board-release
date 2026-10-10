@@ -4,6 +4,7 @@ import { api } from './api.js'
 import { buildBrief } from './brief.js'
 import { renderMd } from './md.js'
 import { renderMermaids } from './mermaid-render.js'
+import { renderPseudocode } from './pseudocode-render.js'
 import { findMentions, buildLabelIndex, resolveMention, applyReplacement, numberFor } from './refs.js'
 import { startNoise, stopNoise } from './noise.js'
 import { queryClient, ISSUES, TIMELINES, BOARD, statsKey, patchLocalIssue } from './boardQuery.js'
@@ -932,10 +933,14 @@ function Drawer({ issueId, byId, refresh, onClose, onOpen, onShowRaw, onCopyRaw,
   }, [refPop])
   const [depInput, setDepInput] = useState('')
   const [subInput, setSubInput] = useState('')
-  // mermaid: 正文渲染后把 .mermaid-pending 占位节点渲成 SVG
+  // mermaid: 正文渲染后把 .mermaid-pending 占位节点渲成 SVG;
+  // pseudocode: 把 .pseudocode-pending(latex 算法伪代码)渲成 HTML。
   const descMdRef = useRef(null)
   useEffect(() => {
-    if (descMdRef.current) renderMermaids(descMdRef.current)
+    if (descMdRef.current) {
+      renderMermaids(descMdRef.current)
+      renderPseudocode(descMdRef.current)
+    }
   }, [issue?.body])
   const [shaInput, setShaInput] = useState('')
   const [msgInput, setMsgInput] = useState('')
