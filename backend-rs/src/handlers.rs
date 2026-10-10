@@ -250,7 +250,111 @@ pub async fn list_issues(
     Ok(res)
 }
 
-pub async fn create_issue(State(state): State<Arc<AppState>>, AxJson(b): AxJson<Json>) -> R<Response> {
+/// 把一段 markdown(可带 YAML frontmatter)并进建卡请求体。
+///
+/// 规则:frontmatter 里的字段作为**默认值**,请求体 `b` 里显式给的同名字段优先
+/// (让"文件里写一半、API 调用补另一半"成立);markdown 的正文落到 `body`,
+/// 若标题缺失则从正文第一个 `# 一级标题`(退而求其次:第一行非空文本)推断。
+fn merge_markdown(b: &mut Json, md: &str) {
+    let obj = match b.as_object_mut() {
+        Some(o) => o,
+        None => return,
+    };
+    // 1) 拆 frontmatter;拆不出就整段当正文
+    let (fm, body) = match crate::model::split_frontmatter(md) {
+        Some((fm, body)) => (Some(fm), body),
+        None => (None, md.trim_matches('\n').to_string()),
+    };
+    // 2) frontmatter 字段作为默认值并入(不覆盖请求体已给的)
+    if let Some(fm) = fm {
+        if let Ok(Yaml::Mapping(m)) = serde_yaml::from_str::<Yaml>(&fm) {
+            for (k, v) in m.iter() {
+                if let Some(ks) = k.as_str() {
+                    // id 不接受外部指定(由后端分配);其余缺省才补
+                    if ks == "id" {
+                        continue;
+                    }
+                    if !obj.contains_key(ks) {
+                        obj.insert(ks.to_string(), api::yaml_to_json(v));
+                    }
+                }
+            }
+        }
+    }
+    // 3) 正文:请求体没显式给 body 才用 markdown 的正文
+    if obj.get("body").and_then(|v| v.as_str()).map(|s| s.is_empty()).unwrap_or(true) {
+        obj.insert("body".into(), Json::String(body.clone()));
+    }
+    // 4) 标题推断:请求体与 frontmatter 都没有标题时,从正文抠
+    let has_title = obj.get("title").and_then(|v| v.as_str()).map(|s| !s.trim().is_empty()).unwrap_or(false);
+    if !has_title {
+        if let Some(t) = infer_title(&body) {
+            obj.insert("title".into(), Json::String(t));
+        }
+    }
+}
+
+/// 从 markdown 正文推断标题:优先第一个 `# 一级标题`,否则第一行非空文本(截断)。
+fn infer_title(body: &str) -> Option<String> {
+    for line in body.lines() {
+        let t = line.trim();
+        if let Some(h) = t.strip_prefix("# ") {
+            let h = h.trim();
+            if !h.is_empty() {
+                return Some(h.chars().take(120).collect());
+            }
+        }
+    }
+    for line in body.lines() {
+        let t = line.trim().trim_start_matches('#').trim();
+        if !t.is_empty() {
+            return Some(t.chars().take(120).collect());
+        }
+    }
+    None
+}
+
+/// 建卡后给出"建议补充的元信息"提示,供 CLI/前端提醒用户。缺这些不阻止建卡。
+fn meta_warnings(b: &Json) -> Vec<String> {
+    let mut w = Vec::new();
+    let origin = body_str(b, "origin").unwrap_or_default();
+    if origin.is_empty() || origin == "agent" {
+        w.push("未指定 origin(来源),默认按 agent 处理;人工建卡建议标 human_direct / human_agent_dialog 等".into());
+    }
+    if body_str(b, "priority").is_none() {
+        w.push("未指定 priority,默认 P1".into());
+    }
+    if body_str(b, "mode").is_none() {
+        w.push("未指定 mode,默认 text_simple;实验卡请标 experiment(完成时需 verdict)".into());
+    }
+    if body_str(b, "group").map(|g| g.trim().is_empty()).unwrap_or(true) {
+        w.push("未指定 group,卡片落到默认目录 90_inbox".into());
+    }
+    if body_str(b, "source").map(|s| s.trim().is_empty()).unwrap_or(true) {
+        w.push("未指定 source(来源出处),建议补充便于回溯".into());
+    }
+    w
+}
+
+pub async fn create_issue(State(state): State<Arc<AppState>>, AxJson(mut b): AxJson<Json>) -> R<Response> {
+    // 从 markdown 文件建卡:支持服务端文件路径 `path`,或直接内联 `markdown` 文本。
+    // 两者都没有时,走原来的"逐字段 JSON 建卡"流程,行为完全不变。
+    if let Some(p) = body_str(&b, "path") {
+        let p = p.trim();
+        if !p.is_empty() {
+            let text = std::fs::read_to_string(p)
+                .map_err(|e| AppError::new(422, format!("读不到 markdown 文件 {}: {}", p, e)))?;
+            if body_str(&b, "source").map(|s| s.trim().is_empty()).unwrap_or(true) {
+                if let Some(o) = b.as_object_mut() {
+                    o.insert("source".into(), Json::String(format!("markdown: {}", p)));
+                }
+            }
+            merge_markdown(&mut b, &text);
+        }
+    } else if let Some(md) = body_str(&b, "markdown") {
+        merge_markdown(&mut b, &md);
+    }
+    let warnings = meta_warnings(&b);
     let mode = body_str(&b, "mode").unwrap_or_else(|| "text_simple".into());
     let status = body_str(&b, "status").unwrap_or_else(|| "todo".into());
     let priority = body_str(&b, "priority").unwrap_or_else(|| "P1".into());
@@ -360,7 +464,16 @@ pub async fn create_issue(State(state): State<Arc<AppState>>, AxJson(b): AxJson<
         .store
         .create_card(meta, &body_text, group.as_deref())
         .map_err(|e| AppError::new(500, format!("建卡失败: {}", e)))?;
-    let out = reload(&state, card.id)?;
+    let mut out = reload(&state, card.id)?;
+    // 把"建议补充的元信息"附在响应里(不阻止建卡),供 CLI/前端提示用户。
+    if !warnings.is_empty() {
+        if let Some(o) = out.as_object_mut() {
+            o.insert(
+                "meta_warnings".into(),
+                Json::Array(warnings.into_iter().map(Json::String).collect()),
+            );
+        }
+    }
     Ok(with_status(StatusCode::CREATED, out))
 }
 
@@ -1184,7 +1297,8 @@ pub async fn stats(State(state): State<Arc<AppState>>, Query(q): Query<HashMap<S
     let all = api::cards_to_api(&snap, &state.store.cards_dir);
     let scoped: Vec<Json> = match q.get("kind") {
         Some(k) => all.iter().filter(|a| jstr(&a["kind"]).unwrap_or("") == k.as_str()).cloned().collect(),
-        None => all.clone(),
+        // 知识文档(kind=doc)不是任务: 默认任务统计口径不含 doc,显式传 kind=doc 时才单独统计
+        None => all.iter().filter(|a| jstr(&a["kind"]).unwrap_or("") != "doc").cloned().collect(),
     };
     let mut out = api::compute_stats(&scoped, &all);
     if let Some(o) = out.as_object_mut() {

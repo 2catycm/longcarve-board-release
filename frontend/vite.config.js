@@ -10,7 +10,7 @@ const repoRoot = fileURLToPath(new URL('../..', import.meta.url))
 export default defineConfig({
   plugins: [react()],
   server: {
-    port: 5188,
+    port: 8788,
     fs: { allow: [repoRoot] },
     // 局域网访问时 Host 头是 IP/其它主机名, Vite 6 默认只放行 localhost,
     // 不放行会直接返回 "Blocked request. This host is not allowed."

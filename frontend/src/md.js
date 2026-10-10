@@ -74,11 +74,28 @@ export function renderMd(src) {
     const fence = line.match(/^```(\S*)\s*$/)
     if (fence) {
       flushPara()
+      const lang = fence[1]
       const buf = []
       i++
       while (i < lines.length && !/^```\s*$/.test(lines[i])) buf.push(lines[i++])
       i++ // 跳过结束围栏
-      out.push(`<pre><code>${esc(buf.join('\n'))}</code></pre>`)
+      if (lang === 'mermaid') {
+        // mermaid 围栏: 输出占位节点, 由 App 侧的 renderMermaids() 挂载后渲染成 SVG。
+        // base64 存源码避免 HTML 转义破坏图定义; 用 data- 属性传递。
+        const b64 = typeof btoa === 'function'
+          ? btoa(unescape(encodeURIComponent(buf.join('\n'))))
+          : esc(buf.join('\n'))
+        out.push(`<div class="mermaid-pending" data-mermaid="${b64}"></div>`)
+      } else if (lang === 'latex' || lang === 'pseudocode') {
+        // latex/pseudocode 围栏(算法伪代码): 输出占位节点, 由 App 侧的
+        // renderPseudocode() 用 pseudocode.js 渲染成 HTML。同样 base64 传源码。
+        const b64 = typeof btoa === 'function'
+          ? btoa(unescape(encodeURIComponent(buf.join('\n'))))
+          : esc(buf.join('\n'))
+        out.push(`<div class="pseudocode-pending" data-pseudocode="${b64}"></div>`)
+      } else {
+        out.push(`<pre><code>${esc(buf.join('\n'))}</code></pre>`)
+      }
       continue
     }
 

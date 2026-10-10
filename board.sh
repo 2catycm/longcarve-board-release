@@ -1,140 +1,67 @@
-#!/bin/sh
-# Revision Board 启停脚本(幂等)。用法: ./board.sh up|down|status
-# agent 只需要后端(REST API, 端口 8787);前端看板(5188)是给人看的,可选。
+#!/usr/bin/env bash
+# Revision Board 启停脚本 —— 生命周期全部交给 pm2。
+#
+# 命令:  start | stop | restart | status | logs | build | init
+#   start    起后端(Rust API)+ 前端(Vite 看板), 幂等
+#   stop     停两个进程
+#   restart  重启两个进程(改了前端代码不用它, Vite 有 HMR; 改了 Rust 走 build)
+#   status   pm2 进程表 + API 健康探活
+#   logs     跟踪日志(可选: logs api | logs web)
+#   build    重编 Rust 后端(改了 backend-rs/src 之后), 完成后自动 restart api
+#   init     首次接入论文项目: 铺 BOARD.md 模板与示例卡(已存在的不覆盖)
+#
+# 进程分工(为什么是 pm2 + Vite 两层而不冲突):
+#   pm2  管「进程活没活着」—— autorestart 就是 watchdog, 崩了自动拉起。
+#   Vite 管「改代码后的热更新」—— HMR, pm2 全程不介入。
+#   两个进程都 watch:false(见 ecosystem.config.cjs), 不让 pm2 的文件监听
+#   去和 Vite 的 HMR 打架。
+#
+# 后端只有 Rust 一套(axum, 带缓存与索引)。Python(FastAPI)版已归档到
+# deprecated/, 不再维护 —— 新功能只改 Rust。
 set -eu
 
 BOARD_DIR="$(cd "$(dirname "$0")" && pwd)"
-FRONTEND_DIR="$BOARD_DIR/frontend"
-API="http://127.0.0.1:8787"
-LOG_DIR="$BOARD_DIR/.logs"
-
-# 后端只有一套: backend-rs(axum,带缓存与索引,
-# /api/issues 350ms -> 9ms)。原来的 Python(FastAPI)版已归档到
-# deprecated/backend_python_20260805,端点 100% 覆盖,不再维护 ——
-# 新功能只改 Rust,别再去动归档那份。
-ARCHIVE_DIR="$BOARD_DIR/deprecated/backend_python_20260926"
 RS_DIR="$BOARD_DIR/backend-rs"
 RS_BIN="$RS_DIR/target/release/board-rs"
+ECO="$BOARD_DIR/ecosystem.config.cjs"
+LOG_DIR="$BOARD_DIR/.logs"
 
-# 老脚本/老文档里还在写 BOARD_BACKEND=python:别让它静默失效,把话说清楚。
+API_PORT="${BOARD_PORT:-8787}"
+WEB_PORT="${FRONTEND_PORT:-8788}"
+HOST="${BOARD_HOST:-0.0.0.0}"
+# 探活用 127 没问题(本机回环一定通); 对外展示一律用局域网 IP。
+API="http://127.0.0.1:$API_PORT"
+API="http://127.0.0.1:$API_PORT"
+
+# pm2 装在 nvm 的 node 目录下, 非交互 shell 的 PATH 里可能没有; 补一下。
+command -v pm2 >/dev/null 2>&1 || PATH="$(dirname "$(command -v node 2>/dev/null || echo /usr/bin/node)")":$PATH
+export PATH
+
+# 本机第一个全局 IPv4, 仅用于打印可分享地址
+lan_ip() { ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -1; }
+api_alive() { curl -s --max-time 2 "$API/api/stats" >/dev/null 2>&1; }
+
+# 老文档/环境里残留 BOARD_BACKEND=python: 别静默失效, 把话说清楚。
 if [ "${BOARD_BACKEND:-rust}" != "rust" ]; then
-    echo "board.sh: BOARD_BACKEND=${BOARD_BACKEND} 已不支持 —— Python 后端已归档,只剩 Rust 一套。" >&2
-    echo "          归档件在 $ARCHIVE_DIR/README.md;要回滚请用 git 把该 commit revert。" >&2
+    echo "board.sh: BOARD_BACKEND=${BOARD_BACKEND} 已不支持 —— Python 后端已归档, 只剩 Rust。" >&2
     exit 2
 fi
 
-# 监听地址: 默认 0.0.0.0(局域网可访问); 只想本机访问时 BOARD_HOST=127.0.0.1 ./board.sh up
-HOST="${BOARD_HOST:-0.0.0.0}"
-API_PORT=8787
-WEB_PORT=5188
-
-# 本机第一个全局 IPv4, 仅用于打印可分享的地址
-lan_ip() {
-    ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -1
+ensure_bin() {
+    [ -x "$RS_BIN" ] && return 0
+    echo "build: 二进制不存在, 现编 Rust 后端(release, 首次 1-2 分钟)..."
+    PATH="$HOME/.cargo/bin:$PATH"; export PATH
+    (cd "$RS_DIR" && cargo build --release) || {
+        echo "build: Rust 编译失败, 没有可回退实现(Python 版已归档)。" >&2; exit 1
+    }
 }
 
-api_alive() {
-    curl -s --max-time 2 "$API/api/stats" >/dev/null 2>&1
+print_access() {
+    ip="$(lan_ip)"
+    echo "  API  : http://$ip:$API_PORT/api/stats"
+    echo "  Board: http://$ip:$WEB_PORT"
 }
 
-# 端口 8787 上现在跑的是不是 board-rs(给人一个明确口径:
-# 端口被别的东西占了时,status 会说 unknown 而不是假装后端在跑)
-running_backend() {
-    if ss -ltnp 2>/dev/null | grep ":8787 " | grep -q "board-rs"; then
-        echo "rust"
-    else
-        echo "unknown"
-    fi
-}
-
-backend_up() {
-    if api_alive; then
-        echo "backend: already running at $API ($(running_backend))"
-        return 0
-    fi
-    rust_up
-}
-
-rust_up() {
-    if [ ! -x "$RS_BIN" ]; then
-        # 二进制不存在就现编(与 venv 自愈同一套思路: 编译产物是可再生产的)
-        echo "backend: 编译 Rust 后端(release,首次 1-2 分钟)..."
-        PATH="$HOME/.cargo/bin:$PATH"
-        export PATH
-        # 没有第二套可回退了(Python 版已归档):编译失败就直接失败,
-        # 别悄悄起一个行为可能不一致的旧实现。
-        if ! (cd "$RS_DIR" && cargo build --release); then
-            echo "backend: Rust 后端编译失败,没有可回退的实现(Python 版已归档到 $ARCHIVE_DIR)" >&2
-            return 1
-        fi
-    fi
-    mkdir -p "$LOG_DIR"
-    ( cd "$RS_DIR"; nohup "$RS_BIN" --host "$HOST" --port "$API_PORT" \
-        >"$LOG_DIR/backend.log" 2>&1 & echo $! > "$LOG_DIR/backend.pid" )
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
-        api_alive && {
-            echo "backend: started [rust] on $HOST:$API_PORT (log: $LOG_DIR/backend.log)"
-            # Rust 后端没有 FastAPI 自带的 /docs(实测 404),给个一定能开的接口
-            [ "$HOST" = "127.0.0.1" ] || echo "backend: LAN -> http://$(lan_ip):$API_PORT/api/stats"
-            return 0
-        }
-        sleep 1
-    done
-    echo "backend: FAILED to start [rust], see $LOG_DIR/backend.log" >&2
-    tail -5 "$LOG_DIR/backend.log" >&2 || true
-    return 1
-}
-
-frontend_up() {
-    if curl -s --max-time 2 "http://127.0.0.1:$WEB_PORT" >/dev/null 2>&1; then
-        echo "frontend: already running at http://127.0.0.1:$WEB_PORT"
-        return 0
-    fi
-    [ -d "$FRONTEND_DIR/node_modules" ] || ( cd "$FRONTEND_DIR" && npm install )
-    mkdir -p "$LOG_DIR"
-    # IDE 会话会通过 NODE_OPTIONS 注入 safe-delete shim,把 fs.rm 改成"移到回收站"。
-    # Vite 预构建依赖时必须 fs.rm 掉 node_modules/.vite 旧缓存;而该 shim 的回收站
-    # /tmp/codebuddy-safe-delete-bulk 是多用户机器上别人建的目录,常不可写(EACCES),
-    # 于是抛异常直接打死 Vite 主进程 -> 5188 掉线(2026-09-25 加 react-query 时实测)。
-    # 常驻 dev server 不需要这种会话级的删除保护,对它单独关掉;后端是 Rust,不受影响。
-    ( cd "$FRONTEND_DIR"; CODEBUDDY_SAFE_DELETE_ENABLED=0 \
-        nohup npx vite --port "$WEB_PORT" --host "$HOST" \
-        >"$LOG_DIR/frontend.log" 2>&1 & echo $! > "$LOG_DIR/frontend.pid" )
-    echo "frontend: starting, listening on $HOST:$WEB_PORT (log: $LOG_DIR/frontend.log)"
-    [ "$HOST" = "127.0.0.1" ] || echo "frontend: LAN -> http://$(lan_ip):$WEB_PORT"
-}
-
-down_one() {
-    name="$1"
-    port="$2"
-    pid_file="$LOG_DIR/$name.pid"
-    stopped=0
-    if [ -f "$pid_file" ]; then
-        pid=$(cat "$pid_file")
-        if kill "$pid" 2>/dev/null; then
-            echo "$name: stopped (pid $pid)"
-            stopped=1
-        fi
-        rm -f "$pid_file"
-    fi
-    # pid 文件可能因为上一次会话中断而丢失/过期,此时按端口兜底,
-    # 否则残留进程会一直占着端口、让改完的代码进不去(2026-08-05 实测)。
-    orphans=$(lsof -ti "tcp:$port" -sTCP:LISTEN 2>/dev/null || true)
-    if [ -n "$orphans" ]; then
-        echo "$orphans" | while read -r opid; do
-            [ -n "$opid" ] || continue
-            kill "$opid" 2>/dev/null && echo "$name: stopped orphan on port $port (pid $opid)"
-        done
-        stopped=1
-    fi
-    [ "$stopped" -eq 1 ] || echo "$name: not running"
-}
-
-# 首次接入一个论文项目时用: 把 BOARD.md 模板与示例卡铺到卡片目录(已存在的不覆盖)。
-# 没给 REVISION_CARDS_DIR 时就用本仓默认位置 —— 一个仓里跑一套看板的常态下,
-# 不必先去记住一个环境变量。
-# 论文仓的根: 与后端同一个判据 —— 从看板目录往上找带 revision_plan/ 的祖先。
-# 挂载点由宿主项目定(longcarve/board、revision_board/…),不能写死成"上溯一级"。
 paper_root() {
     d="$BOARD_DIR"
     while :; do
@@ -149,51 +76,52 @@ init_cards() {
     cards="${REVISION_CARDS_DIR:-$(paper_root)/revision_plan/cards}"
     board_md="$(dirname "$cards")/BOARD.md"
     mkdir -p "$cards"
-    if [ -e "$board_md" ]; then
-        echo "init: $board_md 已存在, 跳过"
-    else
-        cp "$BOARD_DIR/templates/BOARD.md" "$board_md"
-        echo "init: 写入 $board_md (改这个文件就改看板抬头、副标、来源排序、外部论文关键词)"
-    fi
+    if [ -e "$board_md" ]; then echo "init: $board_md 已存在, 跳过"
+    else cp "$BOARD_DIR/templates/BOARD.md" "$board_md"; echo "init: 写入 $board_md"; fi
     if [ -n "$(find "$cards" -name '*.md' -print -quit 2>/dev/null)" ]; then
-        echo "init: $cards 里已有卡片, 不铺模板卡"
-        return 0
+        echo "init: $cards 里已有卡片, 不铺模板卡"; return 0
     fi
     cp -R "$BOARD_DIR/templates/cards/." "$cards"/
-    echo "init: 已铺入模板示例卡(读完可删):"
-    find "$cards" -name '*.md' | sed 's|^|  |'
+    echo "init: 已铺入模板示例卡(读完可删):"; find "$cards" -name '*.md' | sed 's|^|  |'
 }
 
 case "${1:-status}" in
-    # 首次接入一个论文项目时用: 把 BOARD.md 模板与示例卡铺到卡片目录(已存在的不覆盖)。
-    # 卡片目录默认就是本仓的 revision_plan/cards;要用别处就先 export REVISION_CARDS_DIR。
-    init)     init_cards ;;
-    up)       backend_up; frontend_up ;;
-    up-api)   backend_up ;;
-    down)     down_one backend 8787; down_one frontend 5188 ;;
-    restart-api)
-        down_one backend 8787
-        for _ in 1 2 3 4 5 6 7 8 9 10; do
-            api_alive || break
-            sleep 1
-        done
-        backend_up
+    start)
+        ensure_bin
+        mkdir -p "$LOG_DIR"
+        pm2 start "$ECO"
+        pm2 save >/dev/null 2>&1 || true
+        echo "---"; print_access
         ;;
-    build-rs)
-        PATH="$HOME/.cargo/bin:$PATH"
-        export PATH
+    stop)
+        pm2 stop "$ECO" 2>/dev/null || echo "board: 没有在跑的进程"
+        ;;
+    restart)
+        ensure_bin
+        pm2 restart "$ECO"
+        echo "---"; print_access
+        ;;
+    build)
+        PATH="$HOME/.cargo/bin:$PATH"; export PATH
         (cd "$RS_DIR" && cargo build --release)
+        # 已托管则重启后端让新二进制生效; 没托管就只编译。
+        pm2 restart board-api 2>/dev/null && echo "build: 已重启 board-api" || echo "build: 完成(未在运行, 用 ./board.sh start 启动)"
+        ;;
+    logs)
+        case "${2:-}" in
+            api) pm2 logs board-api ;;
+            web) pm2 logs board-web ;;
+            *)   pm2 logs ;;
+        esac
         ;;
     status)
-        if api_alive; then
-            echo "backend: UP at $API ($(running_backend))"
-            curl -s "$API/api/stats"; echo
-        else
-            echo "backend: DOWN"
-        fi
+        pm2 list 2>/dev/null | grep -E 'board-(api|web)|name' || echo "board: pm2 未托管任何进程"
+        echo "---"
+        if api_alive; then echo "API  : UP"; else echo "API  : DOWN"; fi
         curl -s --max-time 2 "http://127.0.0.1:$WEB_PORT" >/dev/null 2>&1 \
-            && echo "frontend: UP at http://127.0.0.1:$WEB_PORT" || echo "frontend: DOWN"
-        echo "LAN access: http://$(lan_ip):$WEB_PORT (board) / http://$(lan_ip):$API_PORT/api/stats (API)"
+            && echo "Board: UP" || echo "Board: DOWN"
+        echo "---"; print_access
         ;;
-    *) echo "usage: $0 init|up|up-api|restart-api|down|status|build-rs" >&2; exit 2 ;;
+    init) init_cards ;;
+    *) echo "usage: $0 start|stop|restart|status|logs [api|web]|build|init" >&2; exit 2 ;;
 esac
