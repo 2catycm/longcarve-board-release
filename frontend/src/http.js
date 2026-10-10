@@ -1,5 +1,31 @@
 // 所有对后端的请求都从这里出去: 统一超时、统一把 422 的 {"detail": "..."} 剥成人话。
 // 抽成独立模块是因为 outbox(离线队列) 也要发请求,不能反过来依赖 api.js(那会成环)。
+
+// 自动检测 API 前缀：如果前端跑在 /board/ 路径下（被 nginx 反代），
+// 需要把 /api 请求发到 /board/api 才能被 nginx 正确路由到后端。
+// 也支持 URL 参数 ?api_base=/xxx 或 localStorage 覆盖。
+function detectApiPrefix() {
+  // 1. URL 参数优先
+  const params = new URLSearchParams(window.location.search)
+  const fromUrl = params.get('api_base')
+  if (fromUrl) {
+    localStorage.setItem('board_api_base', fromUrl)
+    return fromUrl
+  }
+  // 2. localStorage 缓存
+  const cached = localStorage.getItem('board_api_base')
+  if (cached) return cached
+  // 3. 自动检测：如果路径以 /board 开头，API 也要加 /board 前缀
+  const path = window.location.pathname
+  if (path.startsWith('/board')) {
+    return '/board'
+  }
+  // 4. 默认：相对路径（Vite dev 直接跑或本地访问）
+  return ''
+}
+
+const API_PREFIX = typeof window !== 'undefined' ? detectApiPrefix() : ''
+
 export class HttpError extends Error {
   constructor(status, message) {
     super(message)
@@ -11,7 +37,9 @@ export async function request(method, path, body, { timeout = 15000 } = {}) {
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), timeout)
   try {
-    const res = await fetch(path, {
+    // 如果检测到需要加前缀（如 /board），自动补上
+    const fullPath = `${API_PREFIX}${path}`
+    const res = await fetch(fullPath, {
       method,
       headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
