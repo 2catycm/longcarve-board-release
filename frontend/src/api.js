@@ -26,10 +26,20 @@ function opLabel(method, path) {
 }
 
 async function send(method, path, body, opts = {}) {
+  // 只读护栏: 浏览关联项目时默认只读,拦下所有写操作(建卡/改卡/打钩/派 agent)。
+  // 放在最底层,一处拦住全部 62 个调用点,防手滑改错项目。GET 不经过 send,不受影响。
+  if (readOnlyGate && !opts.allowWhenReadOnly) {
+    const e = new Error('当前是只读工作区(关联项目)。在顶部工作区切换器里「解锁编辑」后才能改。')
+    e.readOnly = true
+    throw e
+  }
   try {
     return await request(method, path, body, opts)
   } catch (e) {
     if (!isTransient(e)) throw e
+    // 跨工作区(有 base)的写操作不进本机离线队列: outbox 重放时只会打本地 /api,
+    // 把别的项目的卡补到自己库里就错位了。断线就直接报错给人,别静默排队。
+    if (opts.base) throw e
     const op = {
       opId: uid(),
       method,
@@ -51,34 +61,41 @@ async function send(method, path, body, opts = {}) {
   }
 }
 
-const post = (url, body, opts) => send('POST', url, body, opts)
-const patch = (url, body, opts) => send('PATCH', url, body, opts)
-const del = (url, opts) => send('DELETE', url, undefined, opts)
-
 const qs = (params) =>
   new URLSearchParams(
     Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== ''),
   )
 
-export const api = {
+// 工作区绑定的 API 工厂。base='' = 本地(相对 /api,经 Vite 代理);
+// base='http://host:port' = 关联项目的后端(直连,CORS permissive)。
+// 所有读写都带上 base,这样同一套前端组件换个 base 就能查/建另一个项目的卡。
+export function makeApi(base = '') {
+  const post = (url, body, opts) => send('POST', url, body, { ...opts, base })
+  const patch = (url, body, opts) => send('PATCH', url, body, { ...opts, base })
+  const del = (url, opts) => send('DELETE', url, undefined, { ...opts, base })
+  const get = (url, opts) => request('GET', url, undefined, { ...opts, base })
+
+  return {
   // ---- 读(由 TanStack Query 缓存,这里的超时只兜底) ----
-  listIssues: (params = {}) => request('GET', `/api/issues?${qs(params)}`),
-  getIssue: (id) => request('GET', `/api/issues/${id}`),
-  rawIssue: (id) => request('GET', `/api/issues/${id}/raw`),
-  groups: () => request('GET', '/api/groups'),
-  listTimelines: (params = {}) => request('GET', `/api/timelines?${qs(params)}`),
-  getTimeline: (id) => request('GET', `/api/timelines/${id}`),
-  next: (params = {}) => request('GET', `/api/next?${new URLSearchParams(params)}`),
+  listIssues: (params = {}) => get(`/api/issues?${qs(params)}`),
+  getIssue: (id) => get(`/api/issues/${id}`),
+  rawIssue: (id) => get(`/api/issues/${id}/raw`),
+  groups: () => get('/api/groups'),
+  listTimelines: (params = {}) => get(`/api/timelines?${qs(params)}`),
+  getTimeline: (id) => get(`/api/timelines/${id}`),
+  next: (params = {}) => get(`/api/next?${new URLSearchParams(params)}`),
   // kind: 'paper' | 'dev' —— 传了就只统计这一类需求(看板默认隐藏开发需求,传 paper)
-  stats: (params = {}) => request('GET', `/api/stats?${qs(params)}`),
-  focus: () => request('GET', '/api/focus'),
-  aiCommitStatus: (id) => request('GET', `/api/issues/${id}/ai-commit`),
-  aiCommitJobs: (onlyRunning = false) => request('GET', `/api/ai-commit${onlyRunning ? '?only_running=1' : ''}`),
+  stats: (params = {}) => get(`/api/stats?${qs(params)}`),
+  focus: () => get('/api/focus'),
+  aiCommitStatus: (id) => get(`/api/issues/${id}/ai-commit`),
+  aiCommitJobs: (onlyRunning = false) => get(`/api/ai-commit${onlyRunning ? '?only_running=1' : ''}`),
   // 图表 label -> 编号(读 output/label_numbers.json;没编译过就是 404,前端据此说"未生成")
-  labels: () => request('GET', '/api/labels'),
+  labels: () => get('/api/labels'),
   // 看板自身的抬头/副标/来源排序/外部论文关键词(BOARD.md)。项目名不写死在前端,
   // 404/500 时由调用方退回默认值 —— 看板起得来比标题对不对重要。
-  board: () => request('GET', '/api/board'),
+  board: () => get('/api/board'),
+  // 关联项目(联邦)发现: 本仓 BOARD.md 的 related + 对方运行时清单探活。
+  related: () => get('/api/related'),
 
   // ---- 写(断线也不丢) ----
   // 建卡统一带上"当前是谁": 登录过就把名字写进卡片的 creator(frontmatter),
@@ -123,7 +140,7 @@ export const api = {
   // AI 补全/改写: 只拿建议,不落盘(scope: rewrite | meta | all)。
   // 这类**不进队列** —— 断线时排队没有意义(结果依赖当时那次模型调用),直接报错给人。
   aiEnrich: (id, scope = 'all', hint = '') =>
-    request('POST', `/api/issues/${id}/ai/enrich`, { scope, hint }, { timeout: 180000 }),
+    request('POST', `/api/issues/${id}/ai/enrich`, { scope, hint }, { timeout: 180000, base }),
 
   // 同上但流式(SSE): 边生成边回调,人能看到"还在跑"。
   // handlers: onStage({stage,model,provider}) / onDelta(piece, 全文) /
@@ -133,7 +150,7 @@ export const api = {
     const run = async () => {
       let finished = false
       try {
-        const res = await fetch(`/api/issues/${id}/ai/enrich/stream`, {
+        const res = await fetch(`${base}/api/issues/${id}/ai/enrich/stream`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ scope, hint }),
@@ -201,4 +218,35 @@ export const api = {
     run()
     return { abort: () => ctrl.abort() }
   },
+  }
 }
+
+// 默认(本地工作区)API —— 兼容老调用点 `api.xxx`,行为与改动前完全一致。
+const localApi = makeApi('')
+
+// 当前激活工作区的 api。工作区切换器调 setActiveApi() 换 base;所有老调用点
+// 通过下面的 Proxy 读到的始终是"当前工作区"的实现,无需逐个改签名。
+let activeApi = localApi
+
+export function setActiveApi(base = '') {
+  activeApi = base ? makeApi(base) : localApi
+}
+
+// 关联项目发现**永远**问本地后端 —— related 是本地 BOARD.md 的声明,
+// 和当前激活哪个工作区无关(否则切到 B 再发现会套娃)。
+export const localApiRelated = () => localApi.related()
+
+// 只读闸门: 浏览关联项目默认 true,App 的工作区切换器通过 setReadOnly 控制。
+// 本地工作区与"解锁编辑"后为 false。
+let readOnlyGate = false
+export function setReadOnly(v) {
+  readOnlyGate = !!v
+}
+
+// api 是个转发代理: `api.listIssues()` 实际落到 activeApi.listIssues()。
+// 切工作区后同一行代码就打到对方后端。读属性时取当前 activeApi,保证始终最新。
+export const api = new Proxy({}, {
+  get(_t, prop) {
+    return activeApi[prop]
+  },
+})

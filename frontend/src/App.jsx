@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { api } from './api.js'
+import { api, setActiveApi, localApiRelated, setReadOnly } from './api.js'
 import { buildBrief } from './brief.js'
 import { renderMd } from './md.js'
 import { renderMermaids } from './mermaid-render.js'
@@ -212,6 +212,67 @@ function Badge({ cls, children, title }) {
   return <span className={`badge ${cls || ''}`} title={title}>{children}</span>
 }
 
+// 工作区切换器(联邦): 本项目 + BOARD.md related 声明的关联项目。
+//   - 关联项目 alive(对方 board 起着): 点选 = 切到对方工作区(只读内嵌,L2);
+//     旁边「解锁」切成可写(L3),「↗」在新标签打开对方原生看板(L1)。
+//   - 关联项目 not alive(对方没起): 只给占位 + 禁用,提示去起对方 board。
+function WorkspaceSwitcher({ ws, related, onSwitch }) {
+  if (!related || related.length === 0) {
+    // 没声明关联项目: 整个切换器不渲染,看板跟改动前完全一样。
+    return ws.name === 'local' ? null : null
+  }
+  return (
+    <div className="ws-switcher" title="工作区: 本项目与关联项目(联邦)">
+      <button
+        className={`ws-chip ${ws.name === 'local' ? 'active' : ''}`}
+        onClick={() => onSwitch({ name: 'local', apiBase: '', readOnly: false, title: '' })}
+      >本项目</button>
+      {related.map((r) => {
+        const active = ws.name === r.name
+        // 标签优先用 BOARD.md 里配的 name(人配的、唯一);对方 title 拿到了当 tooltip 补充。
+        // 不拿 title 当主标签: 对方 BOARD.md 没写 frontmatter 时 title 会是通用默认值,反而糊。
+        const label = r.name
+        // 关键: api_base 用「当前页面的 hostname」+ 对方后端口 拼出来 —— 后端只给端口,
+        // 不给 host。因为浏览器访问看板用的是哪个 host(localhost / 局域网 IP / 转发域名),
+        // 对方后端就得用同一个 host 才连得上。后端写死的 127.0.0.1 对浏览器是「用户自己机器」。
+        const apiBase = r.alive && r.api_port != null
+          ? `${window.location.protocol}//${window.location.hostname}:${r.api_port}`
+          : ''
+        const webUrl = r.alive && r.web_port != null
+          ? `${window.location.protocol}//${window.location.hostname}:${r.web_port}`
+          : ''
+        return (
+          <span key={r.name} className={`ws-item ${r.alive ? '' : 'offline'}`}>
+            <button
+              className={`ws-chip ${active ? 'active' : ''}`}
+              disabled={!r.alive}
+              title={r.alive
+                ? `切到「${label}」(只读浏览,解锁后可编辑)`
+                : `「${label}」的看板后端没起 —— 先在那边 ./board.sh start,或点 ↗ 打开其原生入口`}
+              onClick={() => r.alive && onSwitch({
+                name: r.name, apiBase, readOnly: true, title: label,
+              })}
+            >
+              <span className={`ws-dot ws-dot-${r.name}`} />{label}{r.alive ? '' : ' ·离线'}
+            </button>
+            {active && r.alive && (
+              <button
+                className={`ws-chip ws-unlock ${ws.readOnly ? '' : 'unlocked'}`}
+                title={ws.readOnly ? '当前只读 —— 点此解锁,可在该项目建卡/改卡' : '当前可编辑 —— 点此重新上锁'}
+                onClick={() => onSwitch({ ...ws, readOnly: !ws.readOnly })}
+              >{ws.readOnly ? '🔒 只读' : '✎ 可编辑'}</button>
+            )}
+            {webUrl && (
+              <a className="ws-ext" href={webUrl} target="_blank" rel="noreferrer"
+                title={`在新标签打开「${label}」的原生看板`}>↗</a>
+            )}
+          </span>
+        )
+      })}
+    </div>
+  )
+}
+
 function groupLabel(g) {
   return g.replace(/^\d+_/, '')
 }
@@ -323,7 +384,7 @@ function TimelineStrip({ timeline }) {
   )
 }
 
-function Card({ issue, byId, onOpen, onToggle, selected, onSelect, onShowRaw, onCopyRaw, onDragStart, dragging, onReject, onPomo }) {
+function Card({ issue, byId, onOpen, onToggle, selected, onSelect, onShowRaw, onCopyRaw, onDragStart, dragging, onReject, onPomo, wsBadge }) {
   const blockers = issue.depends_on.filter((d) => byId[d] && byId[d].status !== 'done')
   const subDone = issue.children.filter((c) => byId[c]?.status === 'done').length
   const human = isHuman(issue)
@@ -374,7 +435,7 @@ function Card({ issue, byId, onOpen, onToggle, selected, onSelect, onShowRaw, on
           >✕</button>
         )}
         <div className="card-title">
-          <span className="idno">No.{issue.id}</span>
+          <span className="idno">{wsBadge && <span className={`ws-dot ws-dot-${wsBadge.name}`} title={`来自关联项目「${wsBadge.title}」`} />}No.{issue.id}</span>
           <span className="t">{issue.title}</span>
         </div>
       </div>
@@ -2025,7 +2086,11 @@ function DocsView({ notify }) {
 
 export default function App() {
   const [view, setView] = useState('board')
-  // 身份: 从 cookie 里读,没读过就是游客。现在只用于显示,见 LoginModal 的说明
+  // 工作区(联邦): 本地项目 + BOARD.md related 声明的关联项目。
+  // ws.name='local' 时 apiBase='' 走本地 /api(默认,行为与改动前一致);
+  // 切到关联项目则 apiBase=对方后端绝对地址,readOnly 默认 true(防手滑改错项目)。
+  const [ws, setWs] = useState({ name: 'local', apiBase: '', readOnly: false, title: '' })
+  const readOnly = ws.readOnly
   const [user, setUser] = useState(() => readUser())
   const [loginOpen, setLoginOpen] = useState(false)
   const [openId, setOpenId] = useState(null)
@@ -2054,25 +2119,27 @@ export default function App() {
   // 数据改由 TanStack Query 持有: 缓存 + 失效重取 + 断网时从 localStorage 里捞上一次的快照。
   // 以前是三个 useState + 每 5s 无脑重拉,数据没变也整套 setState 触发全表重渲染。
   const statParams = useMemo(() => (showDev ? {} : { kind: 'paper' }), [showDev])
+  // 查询键按工作区命名空间化: 切到关联项目时不会读到本地项目的缓存(反之亦然)。
+  const wsName = ws.name
   const issuesQuery = useQuery({
-    queryKey: ISSUES,
+    queryKey: [...ISSUES, wsName],
     queryFn: async () => withPendingOverlay(await api.listIssues()),
     refetchInterval: 5000, // 磁盘 markdown 被直接编辑后 5s 内可见
   })
   const statsQuery = useQuery({
-    queryKey: statsKey(statParams),
+    queryKey: [...statsKey(statParams), wsName],
     queryFn: () => api.stats(statParams),
     refetchInterval: 5000,
   })
   const timelinesQuery = useQuery({
-    queryKey: TIMELINES,
+    queryKey: [...TIMELINES, wsName],
     queryFn: () => api.listTimelines(),
     refetchInterval: 5000,
   })
   // 图表 label -> 编号: 编号是编译产物派生的视图,只在重编译后才变,不用 5s 轮询。
   // 拿不到(还没编译过)就当没有,前端照常渲染 label,不影响别的 —— 它只决定"能显示几"。
   const labelsQuery = useQuery({
-    queryKey: ['labels'],
+    queryKey: ['labels', wsName],
     queryFn: () => api.labels(),
     staleTime: 60_000,
     retry: false,
@@ -2080,11 +2147,20 @@ export default function App() {
   // 看板抬头/副标/关键词: 改 BOARD.md 就生效,不用重新打包前端。
   // 整天 minimal: 拿不到就用默认值,不让一块标题把整个看板拖垮。
   const boardQuery = useQuery({
-    queryKey: BOARD,
+    queryKey: [...BOARD, wsName],
     queryFn: () => api.board(),
     staleTime: 30_000,
     retry: false,
   })
+  // 关联项目(联邦)发现: 只问本地后端(related 是本地 BOARD.md 的声明);
+  // 切到关联项目后不重复发现(避免 A→B→A 套娃),固定读本地的那份。
+  const relatedQuery = useQuery({
+    queryKey: ['related'],
+    queryFn: () => localApiRelated(),
+    staleTime: 15_000,
+    retry: false,
+  })
+  const related = relatedQuery.data || []
   const board = useMemo(
     () => ({
       title: boardQuery.data?.title || '雕龍簡 · LongCarve Board',
@@ -2134,6 +2210,19 @@ export default function App() {
     clearTimeout(toastTimer.current)
     toastTimer.current = setTimeout(() => setToast(''), 2200)
   }, [])
+
+  // 切工作区: 换 api 的 base + 只读闸门,清掉旧工作区的查询缓存(避免串台),重置抽屉。
+  const switchWorkspace = useCallback((next) => {
+    setActiveApi(next.apiBase)
+    setReadOnly(next.readOnly)
+    setWs(next)
+    setOpenId(null)
+    setSelected(new Set())
+    queryClient.invalidateQueries()
+    notify(next.name === 'local'
+      ? '已切回本项目'
+      : `已切到「${next.title || next.name}」${next.readOnly ? '(只读)' : '(可编辑)'}`)
+  }, [notify])
 
   // 完成/拒绝后的撤销入口: 6 秒内可回退,防误操作
   const offerUndo = (label, revert) => {
@@ -2465,9 +2554,16 @@ export default function App() {
   return (
     <div className="app">
       <SyncBar notify={notify} />
+      {readOnly && (
+        <div className="readonly-bar" role="status">
+          正在只读浏览关联项目「{ws.title || ws.name}」 —— 建卡/改卡/打钩已禁用。
+          在顶部切换器点「✎ 可编辑」解锁,或「本项目」切回。
+        </div>
+      )}
       <div className="topbar">
         <div className="masthead">
           <h1>{board.title}</h1>
+          <WorkspaceSwitcher ws={ws} related={related} onSwitch={switchWorkspace} notify={notify} />
           <span className="issue-line">
             {timelines.length > 0 ? (
               <>
@@ -2660,6 +2756,7 @@ export default function App() {
                       <Card key={i.id} issue={i} byId={byId} onOpen={setOpenId} onToggle={toggle}
                         selected={selected.has(i.id)} onSelect={toggleSelect}
                         onShowRaw={setRawId} onCopyRaw={copyRaw} onReject={setRejectId} onPomo={startPomo}
+                        wsBadge={ws.name !== 'local' ? { name: ws.name, title: ws.title || ws.name } : null}
                         onDragStart={setDraggingId} dragging={draggingId === i.id} />
                     ))}
                   </div>

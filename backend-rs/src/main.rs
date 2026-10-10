@@ -108,6 +108,11 @@ async fn main() {
         ai_commit: Arc::new(ai_commit::AiCommit::new()),
     });
 
+    // 运行时清单: 把「本看板后端跑在哪个 host:port」落到 revision_plan/.board_runtime.json,
+    // 供关联项目的看板发现本项目的 API base(见 /api/related)。进程退出不清理 —— 对方靠探活
+    // 判断存活,留个旧文件没副作用,反而省掉一个 ctrl-C 清理钩子。
+    write_runtime_manifest(&root, &host, port);
+
     let app = Router::new()
         .route("/api/issues", get(handlers::list_issues).post(handlers::create_issue))
         .route(
@@ -137,6 +142,8 @@ async fn main() {
         .route("/api/next", get(handlers::next_issues))
         // 看板自身的抬头 / 副标 / 来源排序 / 外部论文关键词(读 BOARD.md)
         .route("/api/board", get(handlers::board))
+        // 关联项目联邦: 读本仓 BOARD.md 的 related,探活对方 .board_runtime.json
+        .route("/api/related", get(handlers::related))
         .route("/api/groups", get(handlers::groups))
         .route("/api/stats", get(handlers::stats))
         // 图表交叉引用: label -> 编号(读 output/label_numbers.json,供前端渲染)
@@ -154,4 +161,32 @@ async fn main() {
     println!("board-rs listening on http://{} (cards: {})", addr, cards_dir.display());
     let listener = tokio::net::TcpListener::bind(&addr).await.expect("bind failed");
     axum::serve(listener, app).await.expect("serve failed");
+}
+
+/// 把本看板后端的运行时坐标写到 `<repo_root>/revision_plan/.board_runtime.json`。
+///
+/// 关联项目的看板读这份文件来发现「对方后端此刻在哪」(host:port),从而把列表/建卡
+/// 请求直接发过去。host 若绑在 0.0.0.0,对发现方没意义 —— 写回环 127.0.0.1,反正
+/// 关联项目都在同一台机器上(靠 external_input 软链聚合)。
+fn write_runtime_manifest(root: &std::path::Path, host: &str, port: u16) {
+    let reachable_host = if host == "0.0.0.0" || host.is_empty() { "127.0.0.1" } else { host };
+    let started_at = chrono::Local::now().to_rfc3339();
+    let manifest = serde_json::json!({
+        "host": reachable_host,
+        "port": port,
+        "pid": std::process::id(),
+        "repo_root": root.to_string_lossy(),
+        "api_base": format!("http://{}:{}", reachable_host, port),
+        "started_at": started_at,
+    });
+    let dir = root.join("revision_plan");
+    if !dir.is_dir() {
+        return; // 没有 revision_plan 的裸克隆: 没人会来发现它,跳过
+    }
+    let path = dir.join(".board_runtime.json");
+    if let Ok(text) = serde_json::to_string_pretty(&manifest) {
+        if let Err(e) = std::fs::write(&path, text) {
+            eprintln!("warn: 写运行时清单失败 {}: {}", path.display(), e);
+        }
+    }
 }

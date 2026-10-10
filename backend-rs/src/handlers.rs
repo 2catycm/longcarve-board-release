@@ -1326,6 +1326,59 @@ pub async fn board(State(state): State<Arc<AppState>>) -> R<AxJson<Json>> {
     Ok(AxJson(board::to_json(&board::load(&state.store.cards_dir))))
 }
 
+/// GET /api/related —— 关联项目(联邦)发现。
+///
+/// 读本仓 BOARD.md 的 `related:`,对每个关联项目:
+///   1. 把 `path`(相对本仓根)解析成绝对路径,顺着软链找到对方仓库根;
+///   2. 读对方 `revision_plan/.board_runtime.json` 拿它的 api_base 与标题;
+///   3. 探活(文件在 + started_at 可读)即标 alive=true,前端据此决定内嵌还是纯跳转。
+///
+/// 只读、无副作用。对方没起/没软链/清单缺失都不报错 —— 返回 alive=false 让前端降级。
+pub async fn related(State(state): State<Arc<AppState>>) -> R<AxJson<Json>> {
+    let cfg = board::load(&state.store.cards_dir);
+    let repo_root = crate::repo_root();
+    let mut out: Vec<Json> = Vec::new();
+    for r in &cfg.related {
+        let repo_dir = repo_root.join(&r.path);
+        // 软链/相对路径都归一到真实路径,再读运行时清单
+        let canon = std::fs::canonicalize(&repo_dir).unwrap_or(repo_dir.clone());
+        let manifest_path = canon.join("revision_plan").join(".board_runtime.json");
+        let mut alive = false;
+        // 只暴露端口,不暴露 host —— host 由前端用「当前页面的 hostname」来拼。
+        // 后端写的 host 是它自己视角的回环(127.0.0.1),直接给浏览器用必然连不上
+        // (浏览器的 127.0.0.1 是用户机器,不是服务器)。局域网/端口转发访问时更是如此。
+        let mut api_port = Json::Null;
+        let mut web_port = Json::Null;
+        let mut title = Json::Null;
+        if let Ok(text) = std::fs::read_to_string(&manifest_path) {
+            if let Ok(doc) = serde_json::from_str::<Json>(&text) {
+                if let Some(port) = doc.get("port").and_then(|v| v.as_u64()) {
+                    api_port = Json::from(port);
+                    // 前端口约定 = 后端口 + 1(ecosystem 默认 8787/8788)
+                    web_port = Json::from(port + 1);
+                    alive = true;
+                }
+                // 对方看板的 BOARD.md 标题(给工作区切换器显示用),读不到就留空
+                let other = board::load(&canon.join("revision_plan").join("cards"));
+                if !other.title.is_empty() {
+                    title = Json::String(other.title.clone());
+                }
+            }
+        }
+        out.push(json!({
+            "name": r.name,
+            "path": r.path,
+            "exists": canon.exists(),
+            "alive": alive,
+            // 前端据此拼 `${location.protocol}//${location.hostname}:${api_port}`
+            "api_port": api_port,
+            "web_port": web_port,
+            "title": title,
+        }));
+    }
+    Ok(AxJson(Json::Array(out)))
+}
+
 // ---------- labels(图表交叉引用) ----------
 
 /// GET /api/labels —— label -> 编号的只读映射,给看板前端渲染用。
