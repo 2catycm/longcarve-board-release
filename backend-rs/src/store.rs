@@ -41,12 +41,15 @@ pub struct Snapshot {
     pub fingerprint: String,
 }
 
-/// 一张卡没被读进来的原因 —— `/api/stats` 的 `broken_cards` 就是它。
+/// 扫描时发现的异常 —— `/api/stats` 的 `broken_cards` 就是它。
 #[derive(Clone)]
 pub struct ScanProblem {
     /// 相对 cards_dir 的路径
     pub path: String,
     pub reason: String,
+    /// true = 这张卡**没被读进来**(YAML 坏 / id 撞车),必须修,否则它等于不存在;
+    /// false = 卡读进来了,但有隐患(文件名前缀与 id 不一致),提醒即可。
+    pub fatal: bool,
 }
 
 pub struct Store {
@@ -170,11 +173,26 @@ impl Store {
                         problems.push(ScanProblem {
                             path: rel,
                             reason: "frontmatter 解析失败或缺少 id(常见原因: YAML 值里有未加引号的冒号)".to_string(),
+                            fatal: true,
                         });
                         continue;
                     }
                 },
             };
+            // id 与文件名前缀必须一致(文件名是 3 位补零,所以按数值比,不按字符串比)。
+            // 不一致**不丢卡** —— 卡还在,只是提醒: 这种文件早晚让人 grep 错、改名改错。
+            if let Some(hint) = file_id_hint(&f.path) {
+                if hint != card.id {
+                    problems.push(ScanProblem {
+                        path: rel.clone(),
+                        reason: format!(
+                            "文件名前缀 {} 与 id {} 不一致(应以 id 为准重命名: board.sh doctor --fix)",
+                            hint, card.id
+                        ),
+                        fatal: false,
+                    });
+                }
+            }
             // id 冲突时保留先扫到的(文件名排序稳定)
             if !cards.contains_key(&card.id) {
                 order.push(card.id);
@@ -189,6 +207,7 @@ impl Store {
                 problems.push(ScanProblem {
                     path: rel,
                     reason: format!("id {} 与 {} 重复, 本文件被忽略", card.id, kept_name),
+                    fatal: true,
                 });
             }
         }
@@ -249,24 +268,68 @@ impl Store {
         }
     }
 
-    pub fn next_id(&self, cards: &HashMap<i64, Arc<Card>>) -> i64 {
-        let mut ids: HashSet<i64> = cards.keys().cloned().collect();
-        if self.archive_dir.exists() {
-            for entry in WalkDir::new(&self.archive_dir).into_iter().filter_map(|e| e.ok()) {
-                if entry.file_type().is_file() {
-                    if let Some(c) = parse_card(entry.path()) {
+    /// 已经发出去过的编号。
+    ///
+    /// **按文件名取号,不按解析结果取。** 解析失败的文件(例如回链写入器自己写坏
+    /// frontmatter 的卡)读不进来,但它占的号如果重新发出去,就会变成一次撞号 ——
+    /// 而撞号的后果是整张卡被静默丢掉。所以这里认文件名前缀,坏文件也算数。
+    ///
+    /// 口径: 读得出来的卡认它的 `id`;**读不出来的卡才认文件名前缀** —— 那张卡虽然
+    /// 解析失败(frontmatter 写坏了),但它占的号不能重发给别人,否则修好它那天就
+    /// 变成一次撞号。至于读得出来、但文件名前缀与 id 对不上的卡(改名改漏了),
+    /// 前缀是错的、以 id 为准,那个前缀不占号 —— 交给 `board.sh doctor --fix` 改名。
+    fn reserved_ids(&self) -> HashSet<i64> {
+        let mut ids = HashSet::new();
+        for dir in [&self.cards_dir, &self.archive_dir] {
+            if !dir.exists() {
+                continue;
+            }
+            for entry in WalkDir::new(dir).into_iter().filter_map(|e| e.ok()) {
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                match parse_card(entry.path()) {
+                    Some(c) => {
                         ids.insert(c.id);
+                    }
+                    None => {
+                        if let Some(hint) = file_id_hint(entry.path()) {
+                            ids.insert(hint);
+                        }
                     }
                 }
             }
         }
-        ids.iter().cloned().max().map(|m| m + 1).unwrap_or(1)
+        ids
+    }
+
+    pub fn next_id(&self) -> i64 {
+        self.reserved_ids().iter().cloned().max().map(|m| m + 1).unwrap_or(1)
     }
 
     pub fn create_card(&self, mut meta: serde_yaml::Mapping, body: &str, group: Option<&str>) -> std::io::Result<Card> {
         let _guard = self.write_lock.lock().unwrap();
-        let snap = self.snapshot();
-        let cid = self.next_id(&snap.cards);
+        let title = meta.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let group_dir = group.unwrap_or(crate::model::DEFAULT_GROUP).trim().trim_matches('/');
+        // 服务端是唯一分配者: 分配完立刻查这个号/这个文件有没有被占,占了就 +1 再来。
+        // 没有这一步,两个 agent 同时建卡会各自算出同一个 max+1(本仓撞过三对:
+        // #358 / #419 / #429,被撞掉的那张卡等于没写)。
+        let reserved = self.reserved_ids();
+        let mut cid = self.next_id();
+        let mut path = self.cards_dir.join(group_dir).join(card_filename(cid, &title));
+        for _ in 0..100 {
+            if !reserved.contains(&cid) && !path.exists() {
+                break;
+            }
+            cid += 1;
+            path = self.cards_dir.join(group_dir).join(card_filename(cid, &title));
+        }
+        if path.exists() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!("card file already exists: {}", path.display()),
+            ));
+        }
         meta.insert(Value::String("id".into()), Value::Number(cid.into()));
         if !meta.contains_key("origin") {
             meta.insert(Value::String("origin".into()), Value::String("agent".into()));
@@ -275,9 +338,6 @@ impl Store {
             meta.insert(Value::String("created".into()), Value::String(crate::model::now_iso().into()));
         }
         meta.insert(Value::String("updated".into()), Value::String(crate::model::now_iso().into()));
-        let title = meta.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let group_dir = group.unwrap_or(crate::model::DEFAULT_GROUP).trim().trim_matches('/');
-        let path = self.cards_dir.join(group_dir).join(card_filename(cid, &title));
         let card = Card { id: cid, meta, body: body.to_string(), path };
         self.write_card_inner(&card)?;
         Ok(card)
@@ -320,4 +380,18 @@ fn atomic_write(path: &Path, text: &str) -> std::io::Result<()> {
             Err(e)
         }
     }
+}
+
+/// 从文件名取编号: `042_xxx.md` -> 42。文件名是 3 位补零的(`card_filename`),
+/// 所以要按数值解析,不能拿字符串去比。没有数字前缀(说明不是卡片文件)返回 None。
+fn file_id_hint(path: &Path) -> Option<i64> {
+    let name = path.file_name()?.to_string_lossy();
+    if !name.ends_with(".md") {
+        return None;
+    }
+    let digits: String = name.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() || !name[digits.len()..].starts_with('_') {
+        return None;
+    }
+    digits.parse().ok()
 }
