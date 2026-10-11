@@ -15,6 +15,13 @@ use crate::model::{split_frontmatter, DEFAULT_ORIGIN_PRIORITY, VALID_ORIGIN};
 
 pub const DEFAULT_TITLE: &str = "雕龍簡 · LongCarve Board";
 
+/// BOARD.md `related:` 的一项。path 相对仓库根(含 external_input 软链路径)。
+#[derive(Clone)]
+pub struct RelatedRepo {
+    pub name: String,
+    pub path: String,
+}
+
 pub struct BoardConfig {
     pub title: String,
     pub subtitle: String,
@@ -27,6 +34,9 @@ pub struct BoardConfig {
     pub origins: Vec<String>,
     /// 判定"这是别人论文里的编号"的额外关键词 —— 属于项目语料,不属于代码。
     pub external_terms: Vec<String>,
+    /// 关联项目(联邦): BOARD.md 的 `related:`。每项是 name + path(相对仓库根,
+    /// 通常指向 external_input 下的软链)。看板据此发现并内嵌/跳转兄弟项目的看板。
+    pub related: Vec<RelatedRepo>,
     /// BOARD.md 的正文: 给人和 agent 看的看板说明。
     pub intro: String,
     pub path: PathBuf,
@@ -52,6 +62,29 @@ fn yaml_list(m: &serde_yaml::Mapping, k: &str) -> Option<Vec<String>> {
     Some(seq.iter().filter_map(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
 }
 
+/// 解析 BOARD.md 的 `related:` —— 一个映射序列,每项取 name/path 两字段。
+/// 两者缺一(或为空)就跳过那一项: 配错一条关联不该让整块配置失效。
+fn parse_related(m: &serde_yaml::Mapping) -> Vec<RelatedRepo> {
+    let seq = match m.get(&Yaml::String("related".to_string())).and_then(|v| v.as_sequence()) {
+        Some(s) => s,
+        None => return Vec::new(),
+    };
+    let mut out = Vec::new();
+    for item in seq {
+        let im = match item.as_mapping() {
+            Some(im) => im,
+            None => continue,
+        };
+        let name = yaml_str(im, "name").unwrap_or_default();
+        let path = yaml_str(im, "path").unwrap_or_default();
+        if name.is_empty() || path.is_empty() {
+            continue;
+        }
+        out.push(RelatedRepo { name, path });
+    }
+    out
+}
+
 pub fn load(cards_dir: &Path) -> BoardConfig {
     let path = board_md_path(cards_dir);
     let mut cfg = BoardConfig {
@@ -61,6 +94,7 @@ pub fn load(cards_dir: &Path) -> BoardConfig {
         origin_priority: DEFAULT_ORIGIN_PRIORITY.iter().map(|s| s.to_string()).collect(),
         origins: VALID_ORIGIN.iter().map(|s| s.to_string()).collect(),
         external_terms: Vec::new(),
+        related: Vec::new(),
         intro: String::new(),
         path,
         exists: false,
@@ -93,6 +127,7 @@ pub fn load(cards_dir: &Path) -> BoardConfig {
                     if let Some(v) = yaml_list(&m, "external_terms") {
                         cfg.external_terms = v;
                     }
+                    cfg.related = parse_related(&m);
                     if let Some(order) = yaml_list(&m, "origin_priority") {
                         // 只认合法取值;漏写的接在后面,不会因为少写一个就排序不稳定
                         let kept: Vec<String> =
@@ -122,6 +157,7 @@ pub fn to_json(c: &BoardConfig) -> Json {
         "origin_priority": c.origin_priority,
         "origins": c.origins,
         "external_terms": c.external_terms,
+        "related": c.related.iter().map(|r| json!({"name": r.name, "path": r.path})).collect::<Vec<_>>(),
         "intro": c.intro,
         "path": c.path.to_string_lossy(),
         "exists": c.exists,
