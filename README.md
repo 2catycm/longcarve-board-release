@@ -16,6 +16,11 @@
 
 完整协议(卡片字段、端点表、agent 工作流、规则)见 [`PROTOCOL.md`](PROTOCOL.md)。
 
+> **给 agent 的一页速查**(术语中英对照 + 高频操作)见 [`ONEPAGE.md`](ONEPAGE.md)。
+> 人类口语里的「知识文档」「开发需求」等中文名 ↔ API 字段值的权威对照就在那里 ——
+> 看板功能更新后**先改 ONEPAGE.md**,再改代码/前端标签,避免术语漂移。
+> 看板自身的开发任务也用看板自举管理(卡 `kind: dev`,默认隐藏,开「开发需求」开关可见)。
+
 > 2026-08 抽仓时是 Python/FastAPI 实现;2026-09 换成 Rust(axum),Python 版已归档到
 > `deprecated/backend_python_20260805/`。新功能一律改 Rust,别再去动归档那份。
 
