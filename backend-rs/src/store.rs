@@ -38,7 +38,26 @@ pub struct Snapshot {
     pub blocks: HashMap<i64, Vec<i64>>,
     /// 本轮扫描跳过的文件(YAML 坏了 / id 撞车)。静默丢掉一张任务卡很危险,所以报出来。
     pub problems: Vec<ScanProblem>,
+    /// id 冲突明细: id -> 所有占用该 id 的文件(含被保留的那张)。供前端同屏展示+自动修复。
+    /// 只有真撞号(≥2 个文件同 id)才会出现在这里。
+    pub conflicts: HashMap<i64, Vec<ConflictFile>>,
     pub fingerprint: String,
+}
+
+/// 冲突文件的一条记录。created 来自 frontmatter(没有就留空),用于前端「按创建时间」裁决。
+#[derive(Clone)]
+pub struct ConflictFile {
+    /// 相对 cards_dir 的路径
+    pub rel: String,
+    /// 绝对路径(resolve 时直接用)
+    pub abs: PathBuf,
+    pub title: String,
+    /// frontmatter 的 created(ISO 字符串,可能为空)
+    pub created: String,
+    /// 文件 mtime 纳秒(created 缺失时的兜底排序键)
+    pub mtime_ns: i128,
+    /// 是否是本轮被保留(进了 cards)的那张 —— 另一张/几张是被忽略的
+    pub kept: bool,
 }
 
 /// 扫描时发现的异常 —— `/api/stats` 的 `broken_cards` 就是它。
@@ -148,6 +167,8 @@ impl Store {
         let mut cards: HashMap<i64, Arc<Card>> = HashMap::new();
         let mut order: Vec<i64> = Vec::new();
         let mut problems: Vec<ScanProblem> = Vec::new();
+        // id -> 占用该 id 的文件列表(含被保留与被忽略的)。扫完只保留 ≥2 个的作为冲突。
+        let mut by_id_files: HashMap<i64, Vec<ConflictFile>> = HashMap::new();
         for f in files {
             let rel = f
                 .path
@@ -194,7 +215,17 @@ impl Store {
                 }
             }
             // id 冲突时保留先扫到的(文件名排序稳定)
-            if !cards.contains_key(&card.id) {
+            let kept = !cards.contains_key(&card.id);
+            // 记录这张文件占用的 id(无论保留还是忽略),供冲突面板用
+            by_id_files.entry(card.id).or_default().push(ConflictFile {
+                rel: rel.clone(),
+                abs: f.path.clone(),
+                title: card.meta.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                created: card.meta.get("created").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                mtime_ns: f.mtime_ns,
+                kept,
+            });
+            if kept {
                 order.push(card.id);
                 cards.insert(card.id, card);
             } else {
@@ -242,7 +273,21 @@ impl Store {
         for ids in blocks.values_mut() {
             ids.sort();
         }
-        Arc::new(Snapshot { cards, order, children, blocks, problems, fingerprint: fp })
+        // 只留真冲突(≥2 文件占同一 id);每组按 created→mtime 升序,方便前端"最早的留着"。
+        // created 为空(frontmatter 没写)视为"未知创建时间",排到**最后** —— 这类卡往往是
+        // 迁移残留/手搓的,不该因为"空字符串排在最前"而被当成最早、反而保留它、把真卡改号。
+        let mut conflicts: HashMap<i64, Vec<ConflictFile>> = HashMap::new();
+        for (id, mut group) in by_id_files {
+            if group.len() >= 2 {
+                group.sort_by(|a, b| {
+                    let ka = if a.created.is_empty() { "9999".to_string() } else { a.created.clone() };
+                    let kb = if b.created.is_empty() { "9999".to_string() } else { b.created.clone() };
+                    ka.cmp(&kb).then(a.mtime_ns.cmp(&b.mtime_ns))
+                });
+                conflicts.insert(id, group);
+            }
+        }
+        Arc::new(Snapshot { cards, order, children, blocks, problems, conflicts, fingerprint: fp })
     }
 
     /// 写卡片: 落盘 + 让缓存失效(下一次请求必定重读)。
@@ -359,6 +404,46 @@ impl Store {
         std::fs::rename(&card.path, &dest)?;
         self.invalidate(&card.path);
         Ok(())
+    }
+
+    /// 解冲突: 把指定路径的卡片重编到一个全新 id(当前最大号 +1 起,保证不再撞)。
+    /// 同时改 frontmatter 的 id、按新 id 重命名文件。返回 (旧id, 新id, 新路径)。
+    ///
+    /// abs_path 必须是当前 cards_dir 下真实存在的 .md 文件。调用方(handler)负责确认
+    /// 它确实是某个冲突组的成员,避免误改无辜文件。
+    pub fn renumber_card(&self, abs_path: &Path) -> std::io::Result<(i64, i64, PathBuf)> {
+        let _guard = self.write_lock.lock().unwrap();
+        let mut card = parse_card(abs_path).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, format!("解析失败: {}", abs_path.display()))
+        })?;
+        let old_id = card.id;
+        // 新号: 全局保留号 +1,再逐个探测避免 race
+        let reserved = self.reserved_ids();
+        let mut nid = reserved.iter().cloned().max().map(|m| m + 1).unwrap_or(1);
+        let title = card.meta.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let dir = abs_path.parent().unwrap_or(&self.cards_dir).to_path_buf();
+        let mut new_path = dir.join(card_filename(nid, &title));
+        for _ in 0..1000 {
+            if !reserved.contains(&nid) && !new_path.exists() {
+                break;
+            }
+            nid += 1;
+            new_path = dir.join(card_filename(nid, &title));
+        }
+        // 改 id + updated,写到新文件,删旧文件
+        card.id = nid;
+        card.meta.insert(Value::String("id".into()), Value::Number(nid.into()));
+        card.meta.insert(Value::String("updated".into()), Value::String(crate::model::now_iso().into()));
+        card.path = new_path.clone();
+        let text = dump_card(&card);
+        atomic_write(&new_path, &text)?;
+        // 旧文件移除(新旧不同名时);同名则 atomic_write 已覆盖
+        if abs_path != new_path {
+            std::fs::remove_file(abs_path)?;
+        }
+        self.invalidate(abs_path);
+        self.invalidate(&new_path);
+        Ok((old_id, nid, new_path))
     }
 }
 

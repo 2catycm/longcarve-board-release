@@ -34,6 +34,60 @@ const NAV_VIEWS = [
   ['docs', '文档', 'Docs'],
 ]
 
+// 卡片编号冲突横幅: 后端 /api/stats 的 id_conflicts 非空时出现。同屏列出撞号的所有文件,
+// 一键「自动修复」(保留最早创建的,其余重编号到新号)。意外撞号时人能立刻看到并解决,
+// 不至于某张卡被静默忽略。
+function ConflictBanner({ conflicts, refresh, notify }) {
+  const [busy, setBusy] = useState(false)
+  if (!conflicts || conflicts.length === 0) return null
+
+  const fixOne = (id) => {
+    setBusy(true)
+    // 默认: 保留最早创建的(后端按 created 升序,不传 keep 即保留第一个),其余重编号
+    api.resolveConflict({ id })
+      .then((r) => {
+        const n = (r.resolved || []).length
+        notify(`#${id} 冲突已修复: ${n} 张卡重新编号`)
+        refresh()
+      })
+      .catch((e) => notify(`修复失败: ${e.message}`))
+      .finally(() => setBusy(false))
+  }
+  const fixAll = () => {
+    setBusy(true)
+    Promise.all(conflicts.map((c) => api.resolveConflict({ id: c.id }).catch(() => null)))
+      .then(() => { notify('已尝试修复全部编号冲突'); refresh() })
+      .finally(() => setBusy(false))
+  }
+
+  return (
+    <div className="conflict-bar" role="alert">
+      <div className="conflict-head">
+        ⚠ 发现 {conflicts.length} 组卡片编号冲突 —— 同一编号被多个文件占用,被忽略的卡等于不存在。
+        <button className="primary" disabled={busy} onClick={fixAll}>一键全部修复</button>
+      </div>
+      {conflicts.map((c) => (
+        <div className="conflict-group" key={c.id}>
+          <div className="conflict-id">
+            #{c.id}
+            <button disabled={busy} onClick={() => fixOne(c.id)}>修复本组(保留最早,其余重编号)</button>
+          </div>
+          <ul>
+            {c.files.map((f) => (
+              <li key={f.rel} className={f.kept ? 'kept' : 'dupe'}>
+                {f.kept ? '✓ 保留 ' : '↻ 重编 '}
+                <code>{f.rel}</code>
+                {f.title ? <span className="muted"> — {f.title}</span> : null}
+                {f.created ? <span className="muted mono"> · {f.created.slice(0, 10)}</span> : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 // 后端不可用时(切换后端、重启、断网),人点的操作进了本机账本。
 // 这条横幅负责把这件事说清楚: 不是"点了没反应",而是"记下了,后端回来就补上"。
 function SyncBar({ notify }) {
@@ -2754,6 +2808,7 @@ export default function App() {
   return (
     <div className="app">
       <SyncBar notify={notify} />
+      <ConflictBanner conflicts={stats?.id_conflicts || []} refresh={refresh} notify={notify} />
       {readOnly && (
         <div className="readonly-bar" role="status">
           正在只读浏览关联项目「{ws.title || ws.name}」 —— 建卡/改卡/打钩已禁用。

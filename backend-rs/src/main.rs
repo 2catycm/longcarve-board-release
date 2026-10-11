@@ -149,6 +149,8 @@ async fn main() {
         // 论文产物 PDF: 列表 + 取文件(路径白名单,防穿越)
         .route("/api/papers", get(handlers::papers))
         .route("/api/papers/file", get(handlers::paper_file))
+        // id 冲突自动修复: 把撞号的卡重编到新号(保留一张,其余 renumber)
+        .route("/api/conflicts/resolve", post(handlers::resolve_conflict))
         .route("/api/groups", get(handlers::groups))
         .route("/api/stats", get(handlers::stats))
         // 图表交叉引用: label -> 编号(读 output/label_numbers.json,供前端渲染)

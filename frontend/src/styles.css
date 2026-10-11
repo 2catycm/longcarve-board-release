@@ -1370,6 +1370,25 @@ button.select-tool.on {
   .papers-side { flex: 0 0 auto; }
 }
 
+/* 编号冲突横幅 */
+.conflict-bar {
+  background: #fff4f4; border: 1px solid #e3b0b0; color: #7a2222;
+  padding: 10px 14px; margin-bottom: 12px; font-size: 13px;
+}
+.conflict-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-weight: 600; }
+.conflict-head button, .conflict-id button {
+  font-size: 12px; padding: 4px 10px; cursor: pointer;
+  border: 1px solid #c77; background: #fff; color: #7a2222;
+}
+.conflict-head button.primary { background: #a33; color: #fff; border-color: #a33; }
+.conflict-group { margin-top: 8px; border-top: 1px dashed #e3b0b0; padding-top: 6px; }
+.conflict-id { display: flex; align-items: center; gap: 10px; font-family: var(--mono); }
+.conflict-group ul { margin: 4px 0 0; padding-left: 18px; }
+.conflict-group li.kept { color: #2a6a2a; }
+.conflict-group li.dupe { color: #7a2222; }
+.conflict-group code { background: rgba(0,0,0,.05); padding: 1px 5px; }
+
+
 
 .docs-note {
   font-size: 12.5px; line-height: 1.7; color: var(--ink-soft);

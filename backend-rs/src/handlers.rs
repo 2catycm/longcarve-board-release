@@ -1340,6 +1340,25 @@ pub async fn stats(State(state): State<Arc<AppState>>, Query(q): Query<HashMap<S
                     .collect(),
             ),
         );
+        // id 冲突明细: id -> [{rel, title, created, kept}, ...]。前端据此同屏展示所有撞号卡,
+        // 并提供「自动修复」(把除保留外的重编号)。只有真撞号才非空。
+        let mut conflicts: Vec<Json> = snap
+            .conflicts
+            .iter()
+            .map(|(id, files)| {
+                json!({
+                    "id": id,
+                    "files": files.iter().map(|f| json!({
+                        "rel": f.rel,
+                        "title": f.title,
+                        "created": f.created,
+                        "kept": f.kept,
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        conflicts.sort_by_key(|c| c["id"].as_i64().unwrap_or(0));
+        o.insert("id_conflicts".into(), Json::Array(conflicts));
     }
     Ok(AxJson(out))
 }
@@ -1515,6 +1534,53 @@ pub async fn paper_file(
         header::HeaderValue::from_static("no-cache"),
     );
     Ok(resp)
+}
+
+/// POST /api/conflicts/resolve —— 自动修复 id 冲突。
+///
+/// body: {id, keep?: "<rel>", renumber?: ["<rel>", ...]}
+///   - 只给 id: 默认保留冲突组里**创建时间最早**的那张,其余全部重编号到新号。
+///   - 给 keep: 保留指定 rel,其余重编号。
+///   - 给 renumber: 只重编号列出的这些 rel(前端勾选的意愿),其余不动。
+/// 返回每个被重编号文件的 {rel, old_id, new_id, new_rel}。
+pub async fn resolve_conflict(
+    State(state): State<Arc<AppState>>,
+    AxJson(b): AxJson<Json>,
+) -> R<AxJson<Json>> {
+    let id = b.get("id").and_then(|v| v.as_i64())
+        .ok_or_else(|| AppError::new(422, "缺少 id"))?;
+    let snap = state.store.snapshot();
+    let group = snap.conflicts.get(&id)
+        .ok_or_else(|| AppError::new(404, format!("id {} 当前没有冲突", id)))?;
+
+    // 决定要重编号哪些文件(用 rel 标识)
+    let targets: Vec<String> = if let Some(arr) = b.get("renumber").and_then(|v| v.as_array()) {
+        // 前端显式指定: 只重编这些
+        arr.iter().filter_map(|v| v.as_str()).map(String::from).collect()
+    } else {
+        // 保留一张(keep 指定,或默认最早创建的 = 组里第一个,因为已按 created 升序排),其余重编
+        let keep = b.get("keep").and_then(|v| v.as_str())
+            .map(String::from)
+            .unwrap_or_else(|| group.first().map(|f| f.rel.clone()).unwrap_or_default());
+        group.iter().filter(|f| f.rel != keep).map(|f| f.rel.clone()).collect()
+    };
+    if targets.is_empty() {
+        return Err(AppError::new(422, "没有要重编号的文件(至少保留 1 张、重编其余)"));
+    }
+
+    let mut results: Vec<Json> = Vec::new();
+    for rel in &targets {
+        // rel 必须属于该冲突组,避免误改
+        let cf = group.iter().find(|f| &f.rel == rel)
+            .ok_or_else(|| AppError::new(422, format!("{} 不属于 id {} 的冲突组", rel, id)))?;
+        let (old_id, new_id, new_path) = state.store.renumber_card(&cf.abs)
+            .map_err(|e| AppError::new(500, format!("重编号 {} 失败: {}", rel, e)))?;
+        let new_rel = new_path.strip_prefix(&state.store.cards_dir)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| new_path.to_string_lossy().to_string());
+        results.push(json!({ "rel": rel, "old_id": old_id, "new_id": new_id, "new_rel": new_rel }));
+    }
+    Ok(AxJson(json!({ "resolved": results })))
 }
 
 // ---------- labels(图表交叉引用) ----------
