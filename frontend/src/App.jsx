@@ -568,6 +568,7 @@ function GuardModal({ issue, reason, onClose, onOpen, onForceDone, onDeferCommit
 
 function RejectModal({ issue, onClose, confirm }) {
   const [reason, setReason] = useState('')
+  const [composing, setComposing] = useState(false)
   if (!issue) return null
   return (
     <>
@@ -588,8 +589,10 @@ function RejectModal({ issue, onClose, confirm }) {
           placeholder="可选: 填写拒绝原因,例如: 该实验已被 #123 替代 / 会议规则变化不再需要…"
           value={reason}
           onChange={(e) => setReason(e.target.value)}
+          onCompositionStart={() => setComposing(true)}
+          onCompositionEnd={() => setComposing(false)}
           onKeyDown={(e) => {
-            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') confirm(issue, reason.trim())
+            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !composing) confirm(issue, reason.trim())
           }}
         />
         <div className="sheet-actions">
@@ -1066,8 +1069,10 @@ function Drawer({ issueId, byId, refresh, onClose, onOpen, onShowRaw, onCopyRaw,
                 value={titleDraft}
                 placeholder="一句话说清这个问题"
                 onChange={(e) => setTitleDraft(e.target.value)}
+                onCompositionStart={() => setComposing(true)}
+                onCompositionEnd={() => setComposing(false)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && titleDraft.trim()) saveTitle()
+                  if (e.key === 'Enter' && !composing && titleDraft.trim()) saveTitle()
                   if (e.key === 'Escape') setTitleDraft(null)
                 }}
               />
@@ -1268,8 +1273,10 @@ function Drawer({ issueId, byId, refresh, onClose, onOpen, onShowRaw, onCopyRaw,
           <div className="inline-form">
             <input placeholder="新子任务标题,回车创建" value={subInput}
               onChange={(e) => setSubInput(e.target.value)}
+              onCompositionStart={() => setComposing(true)}
+              onCompositionEnd={() => setComposing(false)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && subInput.trim()) {
+                if (e.key === 'Enter' && !composing && subInput.trim()) {
                   // 子任务随父卡的需求类型: 开发需求的子任务也该藏起来,别混进论文看板
                   act(() => api.createIssue({ title: subInput.trim(), parent: issue.id, mode: issue.mode, priority: issue.priority, kind: kindOf(issue) }))
                   setSubInput('')
@@ -1559,8 +1566,10 @@ function FocusPanel({ onOpen, notify, refresh, byId, onReject, pomoEpoch, hidden
             placeholder="一句话说进度/卡点/补充信息(回车提交,会写进卡片正文)"
             value={note}
             onChange={(e) => setNote(e.target.value)}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={() => setComposing(false)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && note.trim()) {
+              if (e.key === 'Enter' && !composing && note.trim()) {
                 act(api.focusNote(note.trim(), 'progress')); setNote('')
               }
             }}
@@ -1803,6 +1812,7 @@ function UserChip({ user, onPick }) {
 
 function LoginModal({ user, onClose, onSave, onLogout }) {
   const [name, setName] = useState(user || '')
+  const [composing, setComposing] = useState(false)
   const clean = normalizeUser(name)
   const commit = () => { if (clean) onSave(clean) }
   return (
@@ -1827,8 +1837,10 @@ function LoginModal({ user, onClose, onSave, onLogout }) {
           maxLength={USER_MAX}
           placeholder="例如: canming"
           onChange={(e) => setName(e.target.value)}
+          onCompositionStart={() => setComposing(true)}
+          onCompositionEnd={() => setComposing(false)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') commit()
+            if (e.key === 'Enter' && !composing) commit()
             if (e.key === 'Escape') onClose()
           }}
         />
@@ -2115,6 +2127,8 @@ export default function App() {
   const [newKind, setNewKind] = useState('paper')
   // 开发需求默认隐藏(人要看的是论文),开关记 localStorage,开了才混进看板/今日/聚焦
   const [showDev, setShowDev] = useState(() => localStorage.getItem('board.showDev') === '1')
+  // IME 中文输入状态: composing 时按 Enter 不触发建卡,等 compositionend 之后才响应
+  const [composing, setComposing] = useState(false)
 
   // 数据改由 TanStack Query 持有: 缓存 + 失效重取 + 断网时从 localStorage 里捞上一次的快照。
   // 以前是三个 useState + 每 5s 无脑重拉,数据没变也整套 setState 触发全表重渲染。
@@ -2771,11 +2785,15 @@ export default function App() {
       <div className="new-issue-bar">
         <input placeholder="快速新建 issue(回车或点创建)" value={newTitle}
           onChange={(e) => setNewTitle(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && createIssue()} />
+          onCompositionStart={() => setComposing(true)}
+          onCompositionEnd={() => setComposing(false)}
+          onKeyDown={(e) => e.key === 'Enter' && !composing && createIssue()} />
         <input placeholder="或 markdown 文件路径(回车建卡,标题可留空)" value={newMdPath}
           title="服务端可读的 .md 路径: frontmatter 作默认元信息,正文作卡片内容,缺标题从第一个 # 推断"
           onChange={(e) => setNewMdPath(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && createIssue()} />
+          onCompositionStart={() => setComposing(true)}
+          onCompositionEnd={() => setComposing(false)}
+          onKeyDown={(e) => e.key === 'Enter' && !composing && createIssue()} />
         <select value={newGroup} onChange={(e) => setNewGroup(e.target.value)}>
           {[...new Set(['90_inbox', ...groups])].map((g) => <option key={g} value={g}>{groupLabel(g)}</option>)}
         </select>
