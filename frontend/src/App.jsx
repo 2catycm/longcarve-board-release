@@ -1097,8 +1097,12 @@ function Drawer({ issueId, byId, refresh, onClose, onOpen, onShowRaw, onCopyRaw,
             <label>状态</label>
             <select value={issue.status} onChange={(e) => {
               const v = e.target.value
-              act(() => api.patchIssue(issue.id, { status: v }))
+              // 从拒绝/取消「复活」是人类的显式决定: 带 force_revive 越过后端的终态保护闸。
+              // (后端默认拦住把 rejected/cancelled 自动改回别的状态,防新 agent 误用过时卡)
+              const reviving = (issue.status === 'rejected' || issue.status === 'cancelled') && v !== issue.status
+              act(() => api.patchIssue(issue.id, reviving ? { status: v, force_revive: true } : { status: v }))
               if (v === 'rejected') notify('已移入拒绝栏;建议在描述里记一句拒绝原因')
+              else if (reviving) notify(`已复活为「${v}」;请确认拒绝原因不再成立`)
             }}>
               {['todo', 'doing', 'done', 'deferred', 'rejected'].map((s) => <option key={s}>{s}</option>)}
             </select>
@@ -2592,9 +2596,12 @@ export default function App() {
     setDropCol(null)
     setDraggingId(null)
     if (!id || !byId[id] || byId[id].status === status) return
+    // 从拒绝/取消拖出 = 人类显式复活,带 force_revive 越过后端终态保护闸
+    const reviving = (byId[id].status === 'rejected' || byId[id].status === 'cancelled')
+    const patch = reviving ? { status, force_revive: true } : { status }
     // 乐观更新: 先改缓存,人立刻看到卡片挪了;失败会走 refresh 拉回服务端真值
     patchLocalIssue(id, { status })
-    api.patchIssue(id, { status })
+    api.patchIssue(id, patch)
       .then(refresh)
       .then(() => notify(`#${id} → ${STATUS_COLUMNS.find(([s]) => s === status)?.[1] || status}`))
       .catch((e) => { setError(e.message); refresh() })

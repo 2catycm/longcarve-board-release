@@ -503,6 +503,30 @@ pub async fn patch_issue(
     let mut changed = false;
     let origins_cfg = board::load(&state.store.cards_dir).origins;
     let allowed_origins: Vec<&str> = origins_cfg.iter().map(String::as_str).collect();
+
+    // 「拒绝/取消」是人类的终态判决: 这类卡记录了"现实已变、别再按它干活"的信息。
+    // agent 批处理(如 ai-commit、自动领卡)不该把它们悄悄拉回 todo/doing,否则新 agent
+    // 会拿过时的卡当有效任务,正是本卡(#147)要防的事。
+    // 规则: 当前是 rejected/cancelled,想改 status 成别的,必须显式带 force_revive=true
+    //       (人类在前端"复活"时带这个标志;agent 默认不带,于是被 409 挡下)。
+    let cur_status = crate::model::meta_str(&card.meta, "status", "todo");
+    let is_terminal_reject = matches!(cur_status.as_str(), "rejected" | "cancelled");
+    if is_terminal_reject {
+        if let Some(new_status) = body_str(&b, "status") {
+            if new_status != cur_status && !body_bool(&b, "force_revive").unwrap_or(false) {
+                return Err(AppError::new(
+                    409,
+                    format!(
+                        "#{} 当前是「{}」(人类终态判决)。拒绝/取消的卡不应被自动改回「{}」—— \
+                         这会让新 agent 误用过时信息。确要复活请显式带 force_revive=true(前端「复活」按钮会带),\
+                         并先确认拒绝原因是否仍成立。",
+                        id, cur_status, new_status
+                    ),
+                ));
+            }
+        }
+    }
+
     for (field, allowed) in [
         ("mode", &VALID_MODES[..]),
         ("status", &VALID_STATUS[..]),
