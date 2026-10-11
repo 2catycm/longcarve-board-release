@@ -1326,6 +1326,63 @@ pub async fn board(State(state): State<Arc<AppState>>) -> R<AxJson<Json>> {
     Ok(AxJson(board::to_json(&board::load(&state.store.cards_dir))))
 }
 
+/// GET /api/ai-config —— 读当前 AI 配置(给前端设置界面回显)。
+///
+/// 不回传完整 key(脱敏成 `sk-***末4位`),只告诉前端"配了没、配的什么模型/地址、来源"。
+pub async fn get_ai_config() -> R<AxJson<Json>> {
+    let cfg = ai_fill::config();
+    let masked = if cfg.key.is_empty() {
+        String::new()
+    } else if cfg.key.len() <= 8 {
+        "***".to_string()
+    } else {
+        format!("{}***{}", &cfg.key[..3], &cfg.key[cfg.key.len() - 4..])
+    };
+    // 文件配置是否存在(用于前端区分"文件配的" vs"环境变量/codewhale 兜底的")
+    let file_exists = ai_fill::config_file_path().exists();
+    Ok(AxJson(json!({
+        "base_url": cfg.base,
+        "model": cfg.model,
+        "key_masked": masked,
+        "key_set": !cfg.key.is_empty(),
+        "from_file": file_exists,
+        "config_path": ai_fill::config_file_path().display().to_string(),
+    })))
+}
+
+/// PUT /api/ai-config —— 前端写 AI 配置到 `.board_ai_config.json`。
+///
+/// body: {base_url, key, model}。key 为空串时保留原 key(前端回显是脱敏的,不想覆盖就别传)。
+pub async fn put_ai_config(AxJson(b): AxJson<Json>) -> R<AxJson<Json>> {
+    let path = ai_fill::config_file_path();
+    // 读旧文件(保留未传的字段,尤其 key)
+    let old: Json = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(|| json!({}));
+    let pick = |k: &str| -> Option<String> {
+        b.get(k).and_then(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    };
+    let base_url = pick("base_url")
+        .or_else(|| old.get("base_url").and_then(|v| v.as_str()).map(String::from))
+        .unwrap_or_default();
+    let model = pick("model")
+        .or_else(|| old.get("model").and_then(|v| v.as_str()).map(String::from))
+        .unwrap_or_default();
+    // key: 显式传了非空才更新;否则保留旧值
+    let key = pick("key")
+        .or_else(|| old.get("key").and_then(|v| v.as_str()).map(String::from))
+        .unwrap_or_default();
+    let doc = json!({ "base_url": base_url, "key": key, "model": model });
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(&path, serde_json::to_string_pretty(&doc).unwrap_or_default())
+        .map_err(|e| AppError::new(500, format!("写配置失败: {}", e)))?;
+    // 回显脱敏结果
+    get_ai_config().await
+}
+
 /// GET /api/related —— 关联项目(联邦)发现。
 ///
 /// 读本仓 BOARD.md 的 `related:`,对每个关联项目:

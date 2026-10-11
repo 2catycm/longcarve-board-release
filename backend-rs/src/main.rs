@@ -142,6 +142,8 @@ async fn main() {
         .route("/api/next", get(handlers::next_issues))
         // 看板自身的抬头 / 副标 / 来源排序 / 外部论文关键词(读 BOARD.md)
         .route("/api/board", get(handlers::board))
+        // AI 模型配置: 前端设置界面读写(落 revision_plan/.board_ai_config.json)
+        .route("/api/ai-config", get(handlers::get_ai_config).put(handlers::put_ai_config))
         // 关联项目联邦: 读本仓 BOARD.md 的 related,探活对方 .board_runtime.json
         .route("/api/related", get(handlers::related))
         .route("/api/groups", get(handlers::groups))

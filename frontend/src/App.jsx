@@ -1927,6 +1927,90 @@ const DOCS_MD = (base) => [
   `# 复制 curl 示例请在看板「文档」页点每行右侧的 ⧉`,
 ].join('\n')
 
+function AiConfigPanel({ notify }) {
+  const [cfg, setCfg] = useState(null)
+  const [baseUrl, setBaseUrl] = useState('')
+  const [model, setModel] = useState('')
+  const [key, setKey] = useState('')
+  const [saving, setSaving] = useState(false)
+  const load = useCallback(() => {
+    api.aiConfig()
+      .then((c) => {
+        setCfg(c)
+        setBaseUrl(c.base_url || '')
+        setModel(c.model || '')
+        setKey('') // key 永不回填明文,留空表示不改
+      })
+      .catch(() => setCfg({ error: true }))
+  }, [])
+  useEffect(() => { load() }, [load])
+
+  const save = () => {
+    setSaving(true)
+    // key 留空 = 不改动已有 key(后端保留旧值)
+    const body = { base_url: baseUrl.trim(), model: model.trim() }
+    if (key.trim()) body.key = key.trim()
+    api.saveAiConfig(body)
+      .then((c) => { setCfg(c); setKey(''); notify('AI 配置已保存') })
+      .catch((e) => notify(`保存失败: ${e.message}`))
+      .finally(() => setSaving(false))
+  }
+
+  return (
+    <Fold id="docs-aiconfig" title="AI 模型配置" en="AI Config" summary="配置 AI 补全/改写用的模型端点与 key">
+      <div className="ai-config">
+        <p className="docs-desc">
+          看板的 AI 补全/改写(卡片抽屉里的「AI 补全」)调用一个 OpenAI 兼容的 <code>/v1/chat/completions</code> 端点。
+          这里配的会写进 <code>revision_plan/.board_ai_config.json</code>(不进 git)。
+          优先级: <code>BOARD_AI_*</code> 环境变量 &gt; 这里配的 &gt; <code>~/.codewhale</code> &gt; <code>ANTHROPIC_*</code>。
+        </p>
+        {cfg && !cfg.error && (
+          <div className="docs-line">
+            <span className="docs-k">当前生效</span>
+            <code>{cfg.base_url || '(未配置)'}</code>
+            <span className="muted">model: {cfg.model}</span>
+            <span className="muted">{cfg.key_set ? `key: ${cfg.key_masked}` : 'key: 未设置'}</span>
+            {!cfg.from_file && cfg.key_set && <span className="muted">(来自环境变量/codewhale 兜底)</span>}
+          </div>
+        )}
+        <div className="ai-config-form">
+          <label>
+            <span>Base URL</span>
+            <input
+              placeholder="例如 https://api.openai.com/v1 或 https://oneapi.xxx/v1"
+              value={baseUrl}
+              onChange={(e) => setBaseUrl(e.target.value)}
+            />
+          </label>
+          <label>
+            <span>模型名</span>
+            <input
+              placeholder="例如 gpt-4o / DeepSeek-V4-Flash-0731"
+              value={model}
+              onChange={(e) => setModel(e.target.value)}
+            />
+          </label>
+          <label>
+            <span>API Key</span>
+            <input
+              type="password"
+              placeholder={cfg?.key_set ? '留空=保留现有 key;要换填新值' : 'sk-...'}
+              value={key}
+              onChange={(e) => setKey(e.target.value)}
+            />
+          </label>
+          <div className="sheet-actions">
+            <button className="primary" onClick={save} disabled={saving}>
+              {saving ? '保存中…' : '保存配置'}
+            </button>
+            <button onClick={load} disabled={saving}>重新加载</button>
+          </div>
+        </div>
+      </div>
+    </Fold>
+  )
+}
+
 function DocsView({ notify }) {
   const host = window.location.hostname || '127.0.0.1'
   const base = `http://${host}:8787`
@@ -2003,6 +2087,8 @@ function DocsView({ notify }) {
           </div>
         </div>
       </Fold>
+
+      <AiConfigPanel notify={notify} />
 
       <Fold id="docs-api" title="接口速查" en="API" narrowCollapse={false} summary="每行右侧 ⧉ 复制可直接跑的 curl">
         <div className="docs-actions">

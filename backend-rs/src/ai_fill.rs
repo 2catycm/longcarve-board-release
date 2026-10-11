@@ -1,6 +1,6 @@
 //! AI 补全/改写 —— 原先对应 Python `app/ai_fill.py`,该实现已于 2026-09-26 归档
 //! (早先的 Python 实现在 deprecated/backend_python_20260805/,端点语义一致,已归档)。
-//! 配置优先级: BOARD_AI_* 环境变量 > ~/.codewhale(IDE 正在用的模型) > ANTHROPIC_*。
+//! 配置优先级: BOARD_AI_* 环境变量 > 前端配置文件(.board_ai_config.json) > ~/.codewhale(IDE 正在用的模型) > ANTHROPIC_*。
 use std::time::Duration;
 
 use serde_json::{json, Value as Json};
@@ -16,11 +16,47 @@ pub struct AiConfig {
     pub read_timeout: u64,
 }
 
+/// 前端可写的 AI 配置文件路径: `<repo_root>/revision_plan/.board_ai_config.json`。
+/// 不进 git(含 key),与 .board_focus.json / .board_runtime.json 同目录。
+pub fn config_file_path() -> std::path::PathBuf {
+    if let Ok(v) = std::env::var("BOARD_AI_CONFIG_FILE") {
+        return std::path::PathBuf::from(v);
+    }
+    crate::repo_root().join("revision_plan").join(".board_ai_config.json")
+}
+
+/// 读前端配置文件(base_url / key / model),文件不存在或损坏都返回空串。
+fn file_config() -> (String, String, String) {
+    let text = match std::fs::read_to_string(config_file_path()) {
+        Ok(t) => t,
+        Err(_) => return (String::new(), String::new(), String::new()),
+    };
+    let doc: Json = match serde_json::from_str(&text) {
+        Ok(d) => d,
+        Err(_) => return (String::new(), String::new(), String::new()),
+    };
+    let get = |k: &str| doc.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    (get("base_url").trim_end_matches('/').to_string(), get("key"), get("model"))
+}
+
 pub fn config() -> AiConfig {
     let base = std::env::var("BOARD_AI_BASE_URL").unwrap_or_default();
     let key = std::env::var("BOARD_AI_KEY").unwrap_or_default();
     let model = std::env::var("BOARD_AI_MODEL").unwrap_or_default();
     let (mut base, mut key, mut model) = (base, key, model);
+    // 前端配置文件(优先于 codewhale / anthropic,低于显式环境变量)
+    if base.is_empty() || key.is_empty() || model.is_empty() {
+        let (fb, fk, fm) = file_config();
+        if base.is_empty() {
+            base = fb;
+        }
+        if key.is_empty() {
+            key = fk;
+        }
+        if model.is_empty() {
+            model = fm;
+        }
+    }
     if base.is_empty() || key.is_empty() {
         let (cb, ck, cm) = codewhale_config();
         if base.is_empty() {

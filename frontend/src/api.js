@@ -96,6 +96,9 @@ export function makeApi(base = '') {
   board: () => get('/api/board'),
   // 关联项目(联邦)发现: 本仓 BOARD.md 的 related + 对方运行时清单探活。
   related: () => get('/api/related'),
+  // AI 模型配置(设置界面): 读回显(key 脱敏),写落 .board_ai_config.json。
+  aiConfig: () => get('/api/ai-config'),
+  saveAiConfig: (body) => request('PUT', '/api/ai-config', body, { base }),
 
   // ---- 写(断线也不丢) ----
   // 建卡统一带上"当前是谁": 登录过就把名字写进卡片的 creator(frontmatter),
