@@ -146,6 +146,9 @@ async fn main() {
         .route("/api/ai-config", get(handlers::get_ai_config).put(handlers::put_ai_config))
         // 关联项目联邦: 读本仓 BOARD.md 的 related,探活对方 .board_runtime.json
         .route("/api/related", get(handlers::related))
+        // 论文产物 PDF: 列表 + 取文件(路径白名单,防穿越)
+        .route("/api/papers", get(handlers::papers))
+        .route("/api/papers/file", get(handlers::paper_file))
         .route("/api/groups", get(handlers::groups))
         .route("/api/stats", get(handlers::stats))
         // 图表交叉引用: label -> 编号(读 output/label_numbers.json,供前端渲染)

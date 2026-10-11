@@ -1460,6 +1460,63 @@ pub async fn related(State(state): State<Arc<AppState>>) -> R<AxJson<Json>> {
     Ok(AxJson(Json::Array(out)))
 }
 
+/// GET /api/papers —— 论文产物 PDF 列表(读 BOARD.md 的 `papers:`)。
+///
+/// 返回 [{label, path, exists, size}]。path 原样回传(相对仓库根),前端用
+/// /api/papers/file?path=... 取内容。只读。
+pub async fn papers(State(state): State<Arc<AppState>>) -> R<AxJson<Json>> {
+    let cfg = board::load(&state.store.cards_dir);
+    let repo_root = crate::repo_root();
+    let out: Vec<Json> = cfg
+        .papers
+        .iter()
+        .map(|p| {
+            let abs = repo_root.join(&p.path);
+            let meta = std::fs::metadata(&abs).ok();
+            json!({
+                "label": p.label,
+                "path": p.path,
+                "exists": abs.exists(),
+                "size": meta.as_ref().map(|m| m.len()).unwrap_or(0),
+            })
+        })
+        .collect();
+    Ok(AxJson(Json::Array(out)))
+}
+
+/// GET /api/papers/file?path=... —— 返回某个 PDF 的二进制内容。
+///
+/// 安全: 只允许读 BOARD.md `papers:` 里**声明过**的路径,防路径穿越。
+pub async fn paper_file(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> R<Response> {
+    let want = q.get("path").cloned().unwrap_or_default();
+    if want.is_empty() {
+        return Err(AppError::new(422, "缺少 path 参数"));
+    }
+    let cfg = board::load(&state.store.cards_dir);
+    // 白名单: 必须是 papers 里声明过的 path
+    if !cfg.papers.iter().any(|p| p.path == want) {
+        return Err(AppError::new(403, "该路径未在 BOARD.md 的 papers: 中声明,拒绝访问"));
+    }
+    let repo_root = crate::repo_root();
+    let abs = repo_root.join(&want);
+    let bytes = std::fs::read(&abs)
+        .map_err(|e| AppError::new(404, format!("读 {} 失败: {}", abs.display(), e)))?;
+    let mut resp = Response::new(Body::from(bytes));
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static("application/pdf"),
+    );
+    // 允许内嵌 iframe / pdf.js 直接渲染
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-cache"),
+    );
+    Ok(resp)
+}
+
 // ---------- labels(图表交叉引用) ----------
 
 /// GET /api/labels —— label -> 编号的只读映射,给看板前端渲染用。

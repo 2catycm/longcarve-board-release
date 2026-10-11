@@ -22,6 +22,13 @@ pub struct RelatedRepo {
     pub path: String,
 }
 
+/// BOARD.md `papers:` 的一项 —— 论文产物 PDF。label 给人看,path 相对仓库根。
+#[derive(Clone)]
+pub struct PaperDoc {
+    pub label: String,
+    pub path: String,
+}
+
 pub struct BoardConfig {
     pub title: String,
     pub subtitle: String,
@@ -37,6 +44,9 @@ pub struct BoardConfig {
     /// 关联项目(联邦): BOARD.md 的 `related:`。每项是 name + path(相对仓库根,
     /// 通常指向 external_input 下的软链)。看板据此发现并内嵌/跳转兄弟项目的看板。
     pub related: Vec<RelatedRepo>,
+    /// 论文产物 PDF: BOARD.md 的 `papers:`。每项 label + path(相对仓库根)。
+    /// 「论文」面板据此渲染 PDF 供协作者审阅批注。
+    pub papers: Vec<PaperDoc>,
     /// BOARD.md 的正文: 给人和 agent 看的看板说明。
     pub intro: String,
     pub path: PathBuf,
@@ -60,6 +70,34 @@ fn yaml_str(m: &serde_yaml::Mapping, k: &str) -> Option<String> {
 fn yaml_list(m: &serde_yaml::Mapping, k: &str) -> Option<Vec<String>> {
     let seq = m.get(&Yaml::String(k.to_string()))?.as_sequence()?;
     Some(seq.iter().filter_map(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+}
+
+/// 解析 BOARD.md 的 `papers:` —— 映射序列,每项取 label/path。
+fn parse_papers(m: &serde_yaml::Mapping) -> Vec<PaperDoc> {
+    let seq = match m.get(&Yaml::String("papers".to_string())).and_then(|v| v.as_sequence()) {
+        Some(s) => s,
+        None => return Vec::new(),
+    };
+    let mut out = Vec::new();
+    for item in seq {
+        let im = match item.as_mapping() {
+            Some(im) => im,
+            None => continue,
+        };
+        let label = yaml_str(im, "label").unwrap_or_default();
+        let path = yaml_str(im, "path").unwrap_or_default();
+        if path.is_empty() {
+            continue;
+        }
+        // label 缺省用文件名
+        let label = if label.is_empty() {
+            std::path::Path::new(&path).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| path.clone())
+        } else {
+            label
+        };
+        out.push(PaperDoc { label, path });
+    }
+    out
 }
 
 /// 解析 BOARD.md 的 `related:` —— 一个映射序列,每项取 name/path 两字段。
@@ -95,6 +133,7 @@ pub fn load(cards_dir: &Path) -> BoardConfig {
         origins: VALID_ORIGIN.iter().map(|s| s.to_string()).collect(),
         external_terms: Vec::new(),
         related: Vec::new(),
+        papers: Vec::new(),
         intro: String::new(),
         path,
         exists: false,
@@ -128,6 +167,7 @@ pub fn load(cards_dir: &Path) -> BoardConfig {
                         cfg.external_terms = v;
                     }
                     cfg.related = parse_related(&m);
+                    cfg.papers = parse_papers(&m);
                     if let Some(order) = yaml_list(&m, "origin_priority") {
                         // 只认合法取值;漏写的接在后面,不会因为少写一个就排序不稳定
                         let kept: Vec<String> =
@@ -158,6 +198,7 @@ pub fn to_json(c: &BoardConfig) -> Json {
         "origins": c.origins,
         "external_terms": c.external_terms,
         "related": c.related.iter().map(|r| json!({"name": r.name, "path": r.path})).collect::<Vec<_>>(),
+        "papers": c.papers.iter().map(|p| json!({"label": p.label, "path": p.path})).collect::<Vec<_>>(),
         "intro": c.intro,
         "path": c.path.to_string_lossy(),
         "exists": c.exists,

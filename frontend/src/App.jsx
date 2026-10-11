@@ -26,6 +26,7 @@ const STATUS_COLUMNS = [
 
 // 顶层导航: 各视图是独立页面,互不堆砌
 const NAV_VIEWS = [
+  ['papers', '论文', 'Papers'],
   ['board', '看板', 'Board'],
   ['today', '今日', 'Today'],
   ['knowledge', '知识文档', 'Knowledge'],
@@ -2015,6 +2016,89 @@ function AiConfigPanel({ notify }) {
   )
 }
 
+function PapersView({ notify, onCreateIssue }) {
+  const [papers, setPapers] = useState(null)
+  const [active, setActive] = useState(0)
+  const [draft, setDraft] = useState('')
+  const [composing, setComposing] = useState(false)
+  useEffect(() => {
+    api.papers()
+      .then((list) => { setPapers(list); setActive(0) })
+      .catch(() => setPapers([]))
+  }, [])
+
+  // PDF 内容走后端白名单端点,带上 /board 前缀自动检测(http.js 处理)
+  const host = window.location.hostname || '127.0.0.1'
+  // 直接用相对路径让 http.js 的前缀检测生效;iframe src 需要绝对或根相对
+  const fileUrl = (p) => {
+    const prefix = window.location.pathname.startsWith('/board') ? '/board' : ''
+    return `${prefix}/api/papers/file?path=${encodeURIComponent(p)}`
+  }
+
+  const submit = () => {
+    const t = draft.trim()
+    if (!t) return
+    onCreateIssue(t).then(() => setDraft('')).catch(() => {})
+  }
+
+  if (papers === null) return <div className="papers"><p className="muted">加载论文列表…</p></div>
+  if (papers.length === 0) {
+    return (
+      <div className="papers">
+        <div className="docs-note">
+          还没有配置论文 PDF。在 <code>revision_plan/BOARD.md</code> 的 frontmatter 里加:
+          <pre className="mono">{`papers:\n  - label: 主稿 (ICLR)\n    path: output/iraser-main.pdf`}</pre>
+          路径相对仓库根。配好后刷新本页即可看到 PDF。
+        </div>
+      </div>
+    )
+  }
+
+  const cur = papers[Math.min(active, papers.length - 1)]
+  return (
+    <div className="papers">
+      <div className="papers-bar">
+        {papers.map((p, i) => (
+          <button
+            key={p.path}
+            className={`papers-tab ${i === active ? 'on' : ''}`}
+            onClick={() => setActive(i)}
+            title={p.exists ? p.path : `文件不存在: ${p.path}`}
+          >
+            {p.label}{!p.exists && ' ⚠'}
+          </button>
+        ))}
+      </div>
+      <div className="papers-body">
+        <div className="papers-viewer">
+          {cur.exists ? (
+            <iframe title={cur.label} src={fileUrl(cur.path)} className="papers-iframe" />
+          ) : (
+            <div className="docs-note">文件不存在: <code>{cur.path}</code>。先编译产出 PDF,再刷新。</div>
+          )}
+        </div>
+        <div className="papers-side">
+          <h3>看着 PDF 提意见</h3>
+          <p className="muted">一句话说清审阅意见/问题,回车或点「建卡」落成一张论文需求卡。</p>
+          <textarea
+            placeholder="例如: 3.2 节增益定义与图 2 不一致,需要核对"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={() => setComposing(false)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !composing) submit()
+            }}
+          />
+          <div className="sheet-actions">
+            <button className="primary" onClick={submit} disabled={!draft.trim()}>建卡(⌘/Ctrl+Enter)</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function DocsView({ notify }) {
   const host = window.location.hostname || '127.0.0.1'
   const base = `http://${host}:8787`
@@ -2658,6 +2742,15 @@ export default function App() {
   const nRemote = issues.filter((i) => selected.has(i.id) && targetOf(i.mode) === 'remote').length
   const nLocal = selected.size - nRemote
 
+  // 从「论文」面板快速建卡: 协作者看 PDF 时提审阅意见,一句话落成一张卡(论文需求)。
+  const createIssueFromPaper = (title) => {
+    const t = (title || '').trim()
+    if (!t) return Promise.resolve()
+    return api.createIssue({ title: t, mode: 'text_simple', priority: 'P1', group: '90_inbox', origin: 'human_l1', kind: 'paper' })
+      .then((card) => { refresh(); notify(`已建卡 #${card.id}: ${t}`); return card })
+      .catch((e) => { setError(e.message); throw e })
+  }
+
   return (
     <div className="app">
       <SyncBar notify={notify} />
@@ -2822,6 +2915,8 @@ export default function App() {
       )}
 
       {view === 'docs' && <DocsView notify={notify} />}
+
+      {view === 'papers' && <PapersView notify={notify} onCreateIssue={createIssueFromPaper} />}
 
       {/* 知识文档视图: kind=doc 的卡片单独展示,不混入看板任务流 */}
       {view === 'knowledge' && <KnowledgeView issues={issues} onOpen={setOpenId} />}
