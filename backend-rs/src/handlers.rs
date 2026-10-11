@@ -1344,13 +1344,18 @@ pub async fn related(State(state): State<Arc<AppState>>) -> R<AxJson<Json>> {
         let canon = std::fs::canonicalize(&repo_dir).unwrap_or(repo_dir.clone());
         let manifest_path = canon.join("revision_plan").join(".board_runtime.json");
         let mut alive = false;
-        let mut api_base = Json::Null;
+        // 只暴露端口,不暴露 host —— host 由前端用「当前页面的 hostname」来拼。
+        // 后端写的 host 是它自己视角的回环(127.0.0.1),直接给浏览器用必然连不上
+        // (浏览器的 127.0.0.1 是用户机器,不是服务器)。局域网/端口转发访问时更是如此。
+        let mut api_port = Json::Null;
+        let mut web_port = Json::Null;
         let mut title = Json::Null;
-        let mut web_url = Json::Null;
         if let Ok(text) = std::fs::read_to_string(&manifest_path) {
             if let Ok(doc) = serde_json::from_str::<Json>(&text) {
-                if let Some(base) = doc.get("api_base").and_then(|v| v.as_str()) {
-                    api_base = Json::String(base.to_string());
+                if let Some(port) = doc.get("port").and_then(|v| v.as_u64()) {
+                    api_port = Json::from(port);
+                    // 前端口约定 = 后端口 + 1(ecosystem 默认 8787/8788)
+                    web_port = Json::from(port + 1);
                     alive = true;
                 }
                 // 对方看板的 BOARD.md 标题(给工作区切换器显示用),读不到就留空
@@ -1360,21 +1365,14 @@ pub async fn related(State(state): State<Arc<AppState>>) -> R<AxJson<Json>> {
                 }
             }
         }
-        // 前端 L1 跳转地址: 约定前端口 = 后端口 + 1(ecosystem 默认 8787/8788)。
-        // 拿不到 api_base 就没有 web_url —— 这项只能当占位条目显示。
-        if let Json::String(base) = &api_base {
-            if let Some(port) = base.rsplit(':').next().and_then(|p| p.parse::<u16>().ok()) {
-                let host = base.trim_start_matches("http://").split(':').next().unwrap_or("127.0.0.1");
-                web_url = Json::String(format!("http://{}:{}", host, port + 1));
-            }
-        }
         out.push(json!({
             "name": r.name,
             "path": r.path,
             "exists": canon.exists(),
             "alive": alive,
-            "api_base": api_base,
-            "web_url": web_url,
+            // 前端据此拼 `${location.protocol}//${location.hostname}:${api_port}`
+            "api_port": api_port,
+            "web_port": web_port,
             "title": title,
         }));
     }

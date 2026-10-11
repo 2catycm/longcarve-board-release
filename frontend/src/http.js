@@ -33,13 +33,15 @@ export class HttpError extends Error {
   }
 }
 
-export async function request(method, path, body, { timeout = 15000 } = {}) {
+export async function request(method, path, body, { timeout = 15000, base = '' } = {}) {
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), timeout)
   try {
-    // 如果检测到需要加前缀（如 /board），自动补上
-    const fullPath = `${API_PREFIX}${path}`
-    const res = await fetch(fullPath, {
+    // base='' 时走相对路径(本地工作区,经 Vite 代理到 /api);跨工作区时 base 是对方
+    // 后端的绝对地址(http://host:port),直连对方(CORS 已 permissive)。
+    // 如果 base 为空且检测到需要加前缀（如 /board），自动补上。
+    const prefix = base || API_PREFIX
+    const res = await fetch(`${prefix}${path}`, {
       method,
       headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),

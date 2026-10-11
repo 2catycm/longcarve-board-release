@@ -9,14 +9,25 @@ const repoRoot = fileURLToPath(new URL('../..', import.meta.url))
 
 export default defineConfig({
   plugins: [react()],
+  // 生产构建时的 base 路径，让静态资源引用带 /board/ 前缀
+  base: process.env.BUILD_BASE || '/',
   server: {
-    port: 8788,
+    port: Number(process.env.FRONTEND_PORT) || 8788,
     fs: { allow: [repoRoot] },
     // 局域网访问时 Host 头是 IP/其它主机名, Vite 6 默认只放行 localhost,
     // 不放行会直接返回 "Blocked request. This host is not allowed."
     allowedHosts: true,
     proxy: {
-      '/api': 'http://127.0.0.1:8787',
+      // 代理目标跟随 BOARD_PORT(多实例并存时各连各的后端),缺省回退 8787。
+      '/api': `http://127.0.0.1:${process.env.BOARD_PORT || 8787}`,
     },
+  },
+  // mermaid(甘特图)间接依赖 dayjs;某些 node/vite 组合下预构建扫描解析不到它,
+  // 显式列进来让 vite 走正常依赖预构建,别在 scan 阶段就报错。
+  optimizeDeps: {
+    include: ['dayjs'],
+  },
+  build: {
+    outDir: 'dist',
   },
 })

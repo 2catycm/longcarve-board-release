@@ -785,6 +785,45 @@ a:hover { color: var(--red); }
   50% { opacity: .25; }
 }
 
+/* ---------------- 工作区切换器(联邦) ---------------- */
+/* 只读横幅: 和 sync-bar 一个家族,但用 archival blue 区分"这是浏览别的项目",
+   不是"后端出事了"(那是 amber)。 */
+.readonly-bar {
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 26px;
+  background: var(--blue-soft);
+  border-bottom: 1px solid var(--line);
+  color: var(--blue);
+  font-family: var(--mono); font-size: 12px;
+  letter-spacing: .03em;
+}
+.ws-switcher { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 2px 0; }
+.ws-item { display: inline-flex; align-items: center; gap: 2px; }
+.ws-chip {
+  font-family: var(--mono); font-size: 11.5px;
+  padding: 2px 9px; border-radius: 11px;
+  border: 1px solid var(--line); background: var(--card); color: var(--ink-soft);
+  cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+}
+.ws-chip:hover:not(:disabled) { border-color: var(--ink-soft); color: var(--ink); }
+.ws-chip.active { background: var(--ink); color: var(--card); border-color: var(--ink); }
+.ws-chip:disabled { opacity: .5; cursor: not-allowed; }
+.ws-unlock.unlocked { background: var(--green-soft); color: var(--green); border-color: var(--green); }
+.ws-item.offline .ws-chip { font-style: italic; }
+.ws-ext {
+  font-size: 12px; text-decoration: none; color: var(--blue);
+  padding: 1px 4px; border-radius: 6px;
+}
+.ws-ext:hover { background: var(--blue-soft); }
+/* 工作区色点: 每个关联项目一个固定色相,卡片编号前也用它,一眼看出卡属于哪个仓。
+   内置几个常见名字;新项目没匹配到就用通用蓝点,不影响功能。 */
+.ws-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  background: var(--blue); flex: none; display: inline-block; margin-right: 4px;
+}
+.ws-dot-iraser-lab { background: var(--purple); }
+
+
 .new-issue-bar {
   padding: 10px 26px;
   background: var(--paper-deep);
