@@ -15,7 +15,9 @@ module.exports = {
     {
       name: 'board-api',
       cwd: path.join(BOARD_DIR, 'backend-rs'),
-      script: path.join(BOARD_DIR, 'backend-rs/target/release/board-rs'),
+      // 优先用 board.sh 传下来的本机专属二进制(BOARD_RS_BIN); 缺省回退旧路径,
+      // 保证不设该变量时行为与从前完全一致(向后兼容)。
+      script: process.env.BOARD_RS_BIN || path.join(BOARD_DIR, 'backend-rs/target/release/board-rs'),
       args: ['--host', HOST, '--port', API_PORT],
       watch: false,
       autorestart: true,

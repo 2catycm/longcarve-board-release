@@ -22,7 +22,16 @@ set -eu
 
 BOARD_DIR="$(cd "$(dirname "$0")" && pwd)"
 RS_DIR="$BOARD_DIR/backend-rs"
-RS_BIN="$RS_DIR/target/release/board-rs"
+# 每台机器各自编译到专属目录, 互不覆盖(共享 yhome/仓库 上多机并存时, 谁编谁用谁的)。
+# 目录落在 .gitignore 的 backend-rs/target/ 之内, 不进库, 也不动别人的 target/release。
+# 键含 hostname + glibc 版本: glibc 版本决定二进制的 ABI 下限(在旧 glibc 上编的可跑在新机上,
+# 反之不行 —— 这正是"别人在 2.39 机器上编的二进制在本机 2.31 起不来"的原因)。
+host_key() { printf '%s-glibc%s' "$(hostname)" "$(ldd --version 2>/dev/null | awk 'NR==1{print $NF}')"; }
+RS_TARGET_DIR="${BOARD_RS_TARGET_DIR:-$RS_DIR/target/by-host/$(host_key)}"
+RS_BIN="${BOARD_RS_BIN:-$RS_TARGET_DIR/release/board-rs}"
+# 交给 ecosystem.config.cjs: 它优先用 BOARD_RS_BIN, 缺省才回退旧的 target/release。
+BOARD_RS_BIN="$RS_BIN"
+export BOARD_RS_BIN
 ECO="$BOARD_DIR/ecosystem.config.cjs"
 LOG_DIR="$BOARD_DIR/.logs"
 
@@ -41,6 +50,24 @@ export PATH
 lan_ip() { ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -1; }
 api_alive() { curl -s --max-time 2 "$API/api/stats" >/dev/null 2>&1; }
 
+# 端口占用探测 + 空闲端口建议(规则: 服务用 8000-9000, 且不得撞别人正在用的端口)。
+port_busy() { ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]$1\$"; }
+free_port_hint() { p=8801; while [ "$p" -le 8999 ]; do port_busy "$p" || { echo "$p"; return 0; }; p=$((p+1)); done; }
+
+# 重建后端进程。两件事必须一起做:
+#  1) pm2 对"已存在"的 app 不会重读 ecosystem 里的 script 路径 —— 换了本机二进制
+#     (BOARD_RS_BIN)后必须 delete+start 才生效; 前端 vite 有 HMR, 不必重建。
+#  2) 端口被"别人"占用时明确报错(而不是让 board-rs 起来后 bind 失败 crash-loop)。
+restart_api() {
+    pm2 delete board-api >/dev/null 2>&1 || true
+    if port_busy "$API_PORT"; then
+        echo "board: API 端口 $API_PORT 已被占用(查看持有者: ss -ltnp | grep :$API_PORT)。" >&2
+        echo "       换端口重试, 例如: BOARD_PORT=$(free_port_hint) BOARD_HOST=$HOST ./board.sh ${1:-restart}" >&2
+        exit 3
+    fi
+    pm2 start "$ECO" --only board-api
+}
+
 # 老文档/环境里残留 BOARD_BACKEND=python: 别静默失效, 把话说清楚。
 if [ "${BOARD_BACKEND:-rust}" != "rust" ]; then
     echo "board.sh: BOARD_BACKEND=${BOARD_BACKEND} 已不支持 —— Python 后端已归档, 只剩 Rust。" >&2
@@ -49,9 +76,10 @@ fi
 
 ensure_bin() {
     [ -x "$RS_BIN" ] && return 0
-    echo "build: 二进制不存在, 现编 Rust 后端(release, 首次 1-2 分钟)..."
+    echo "build: 本机二进制不存在, 现编 Rust 后端(release, 首次 1-2 分钟)..."
+    echo "build: 目标目录 $RS_TARGET_DIR (本机专属, 不覆盖他人)"
     PATH="$HOME/.cargo/bin:$PATH"; export PATH
-    (cd "$RS_DIR" && cargo build --release) || {
+    (cd "$RS_DIR" && CARGO_TARGET_DIR="$RS_TARGET_DIR" cargo build --release) || {
         echo "build: Rust 编译失败, 没有可回退实现(Python 版已归档)。" >&2; exit 1
     }
 }
@@ -89,7 +117,10 @@ case "${1:-status}" in
     start)
         ensure_bin
         mkdir -p "$LOG_DIR"
-        pm2 start "$ECO"
+        restart_api start
+        # 前端同样重建: 换了 FRONTEND_PORT 后旧 vite 仍占着旧端口, pm2 start 不会改端口。
+        pm2 delete board-web >/dev/null 2>&1 || true
+        pm2 start "$ECO" --only board-web >/dev/null 2>&1 || true
         pm2 save >/dev/null 2>&1 || true
         echo "---"; print_access
         ;;
@@ -98,14 +129,18 @@ case "${1:-status}" in
         ;;
     restart)
         ensure_bin
-        pm2 restart "$ECO"
+        restart_api restart
         echo "---"; print_access
         ;;
     build)
         PATH="$HOME/.cargo/bin:$PATH"; export PATH
-        (cd "$RS_DIR" && cargo build --release)
-        # 已托管则重启后端让新二进制生效; 没托管就只编译。
-        pm2 restart board-api 2>/dev/null && echo "build: 已重启 board-api" || echo "build: 完成(未在运行, 用 ./board.sh start 启动)"
+        (cd "$RS_DIR" && CARGO_TARGET_DIR="$RS_TARGET_DIR" cargo build --release)
+        # 已托管则重建后端让新二进制生效; 没托管就只编译。
+        if pm2 describe board-api >/dev/null 2>&1; then
+            restart_api build && echo "build: 已重建 board-api ($RS_BIN)"
+        else
+            echo "build: 完成(未在运行, 用 ./board.sh start 启动)"
+        fi
         ;;
     logs)
         case "${2:-}" in
