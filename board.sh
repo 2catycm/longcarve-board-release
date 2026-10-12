@@ -123,5 +123,15 @@ case "${1:-status}" in
         echo "---"; print_access
         ;;
     init) init_cards ;;
-    *) echo "usage: $0 start|stop|restart|status|logs [api|web]|build|init" >&2; exit 2 ;;
+    promote)
+        # 高可用双轨: 构建前端静态产物到 dist/,对外 nginx 指向它(改源码不白屏)。
+        # 见 DEVELOPMENT.md。构建失败则不切换,稳定版保持旧 dist。
+        echo "promote: 构建前端稳定版(dist/)..."
+        ( cd "$BOARD_DIR/frontend" && BUILD_BASE=/board/ npx vite build ) || {
+            echo "promote: 前端构建失败, 稳定版保持旧产物(未切换)。" >&2; exit 1
+        }
+        command -v nginx >/dev/null 2>&1 && nginx -s reload 2>/dev/null || true
+        echo "promote: 完成。对外 /board/ 已指向新 dist/。预览版(/board-preview/)继续用 dev vite。"
+        ;;
+    *) echo "usage: $0 start|stop|restart|status|logs [api|web]|build|init|promote" >&2; exit 2 ;;
 esac

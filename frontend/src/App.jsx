@@ -136,6 +136,16 @@ function deadlineMs(issue) {
   return NaN
 }
 
+// 计算相对时间 (刚刚/几分钟前/几小时前/几天前)。模块级,PapersView 的 pathEditor 等处都能用。
+function formatTimeAgo(ms) {
+  if (!ms) return '未知'
+  const diff = Date.now() - ms
+  if (diff < 60000) return '刚刚'
+  if (diff < 3600000) return `${Math.floor(diff / 60000)} 分钟前`
+  if (diff < 86400000) return `${Math.floor(diff / 3600000)} 小时前`
+  return `${Math.floor(diff / 86400000)} 天前`
+}
+
 function daysUntilMs(ms) {
   if (Number.isNaN(ms)) return 0
   return Math.max(0, (ms - Date.now()) / 86400000)
@@ -2070,6 +2080,27 @@ function AiConfigPanel({ notify }) {
   )
 }
 
+// PDF iframe 包一层加载态: onLoad 前显示 spinner,避免大 PDF 加载时白屏无反馈
+function PdfFrame({ title, src }) {
+  const [loaded, setLoaded] = useState(false)
+  return (
+    <>
+      {!loaded && (
+        <div className="pdf-loading">
+          <div className="spinner"></div><span className="muted">PDF 加载中…</span>
+        </div>
+      )}
+      <iframe
+        title={title}
+        src={src}
+        className="papers-iframe"
+        style={{ opacity: loaded ? 1 : 0 }}
+        onLoad={() => setLoaded(true)}
+      />
+    </>
+  )
+}
+
 function PapersView({ notify, onCreateIssue, issues, onOpen }) {
   const [data, setData] = useState(null)
   const [active, setActive] = useState(0)
@@ -2078,10 +2109,14 @@ function PapersView({ notify, onCreateIssue, issues, onOpen }) {
   const [section, setSection] = useState('global') // 新建 issue 归属的论文部位
   const [editingPaths, setEditingPaths] = useState(false)
   const [pathDraft, setPathDraft] = useState('')
+  const [loading, setLoading] = useState(true)
+
   const load = useCallback(() => {
+    setLoading(true)
     api.papers()
       .then((d) => { setData(d); setActive(0) })
       .catch(() => setData({ papers: [] }))
+      .finally(() => setLoading(false))
   }, [])
   useEffect(() => { load() }, [load])
 
@@ -2104,11 +2139,18 @@ function PapersView({ notify, onCreateIssue, issues, onOpen }) {
       const [a, b] = s.includes('|') ? s.split('|').map((x) => x.trim()) : [null, s]
       return b ? { label: a || '', path: b } : { label: '', path: a }
     }).filter(Boolean)
+    setLoading(true)
     api.savePapers(items)
       .then((d) => { setData(d); setEditingPaths(false); notify('论文 PDF 配置已保存') })
       .catch((e) => notify(`保存失败: ${e.message}`))
+      .finally(() => setLoading(false))
   }
 
+  if (loading && data === null) return (
+    <div className="papers loading-wrap">
+      <div className="spinner"></div><span className="muted">加载论文列表…</span>
+    </div>
+  )
   if (data === null) return <div className="papers"><p className="muted">加载论文列表…</p></div>
   const papers = data.papers || []
 
@@ -2195,7 +2237,9 @@ function PapersView({ notify, onCreateIssue, issues, onOpen }) {
             <button className="tool" onClick={load}>↻ 刷新 PDF</button>
           </div>
           {cur.exists ? (
-            <iframe key={cur.mtime || 0} title={cur.label} src={fileUrl(cur.path)} className="papers-iframe" />
+            <div className="papers-iframe-wrap">
+              <PdfFrame key={cur.mtime || 0} title={cur.label} src={fileUrl(cur.path)} />
+            </div>
           ) : (
             <div className="docs-note">文件不存在: <code>{cur.abs}</code>。先编译产出 PDF,再点右上角刷新。</div>
           )}
@@ -2920,15 +2964,6 @@ export default function App() {
       .catch((e) => { setError(e.message); throw e })
   }
 
-  // 计算相对时间 (刚刚/几分钟前/几小时前/几天前)
-  const formatTimeAgo = (ms) => {
-    if (!ms) return '未知'
-    const diff = Date.now() - ms
-    if (diff < 60000) return '刚刚'
-    if (diff < 3600000) return `${Math.floor(diff / 60000)} 分钟前`
-    if (diff < 86400000) return `${Math.floor(diff / 3600000)} 小时前`
-    return `${Math.floor(diff / 86400000)} 天前`
-  }
 
   return (
     <div className="app">
