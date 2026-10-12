@@ -2110,6 +2110,12 @@ function PapersView({ notify, onCreateIssue, issues, onOpen }) {
   const [editingPaths, setEditingPaths] = useState(false)
   const [pathDraft, setPathDraft] = useState('')
   const [loading, setLoading] = useState(true)
+  // PDF 路径默认折叠(占地方,给 PDF 留阅读空间);记 localStorage
+  const [showPaths, setShowPaths] = useState(() => localStorage.getItem('board.papers.showPaths') === '1')
+  // PDF 阅读区尺寸可拉动,记 localStorage
+  const [viewerW, setViewerW] = useState(() => Number(localStorage.getItem('board.papers.viewerW')) || 0) // 0=自适应
+  const [viewerH, setViewerH] = useState(() => Number(localStorage.getItem('board.papers.viewerH')) || 0) // 0=默认CSS高
+  const togglePaths = () => setShowPaths((v) => { const n = !v; localStorage.setItem('board.papers.showPaths', n ? '1' : '0'); return n })
 
   const load = useCallback(() => {
     setLoading(true)
@@ -2161,9 +2167,12 @@ function PapersView({ notify, onCreateIssue, issues, onOpen }) {
 
   const pathEditor = (
     <div className="papers-pathedit">
-      {!editingPaths ? (
+      <button className="papers-paths-toggle" onClick={togglePaths}>
+        {showPaths ? '▾' : '▸'} PDF 文件路径配置
+        {!showPaths && papers[0] && <span className="muted">（{papers.length} 个，点开查看/修改）</span>}
+      </button>
+      {showPaths && (!editingPaths ? (
         <div className="papers-paths">
-          <span className="docs-k">PDF 绝对路径</span>
           {papers.map((p) => (
             <div key={p.path} className="papers-pathrow">
               <code title={p.abs}>{p.abs}</code>
@@ -2197,7 +2206,7 @@ function PapersView({ notify, onCreateIssue, issues, onOpen }) {
           </div>
           <span className="muted">仓库根: <code>{data.repo_root}</code></span>
         </div>
-      )}
+      ))}
     </div>
   )
 
@@ -2213,28 +2222,53 @@ function PapersView({ notify, onCreateIssue, issues, onOpen }) {
   }
 
   const cur = papers[Math.min(active, papers.length - 1)]
+  // 只有一个 PDF 时不显示标签条(省地方);多个才显示切换
+  const showTabs = papers.length > 1
+  const viewerStyle = {
+    ...(viewerW ? { flex: 'none', width: `${viewerW}px` } : {}),
+    ...(viewerH ? { height: `${viewerH}px`, flex: 'none' } : {}),
+  }
+  const onViewerResize = (e) => {
+    const el = e.currentTarget
+    if (el.offsetWidth && Math.abs(el.offsetWidth - (viewerW || 0)) > 4) {
+      setViewerW(el.offsetWidth); localStorage.setItem('board.papers.viewerW', String(el.offsetWidth))
+    }
+    if (el.offsetHeight && Math.abs(el.offsetHeight - (viewerH || 0)) > 4) {
+      setViewerH(el.offsetHeight); localStorage.setItem('board.papers.viewerH', String(el.offsetHeight))
+    }
+  }
   return (
     <div className="papers">
-      <div className="papers-bar">
-        {papers.map((p, i) => (
-          <button
-            key={p.path}
-            className={`papers-tab ${i === active ? 'on' : ''}`}
-            onClick={() => setActive(i)}
-            title={p.exists ? p.abs : `文件不存在: ${p.abs}`}
-          >
-            {p.label}{!p.exists && ' ⚠'}
-          </button>
-        ))}
-      </div>
+      {showTabs && (
+        <div className="papers-bar">
+          {papers.map((p, i) => (
+            <button
+              key={p.path}
+              className={`papers-tab ${i === active ? 'on' : ''}`}
+              onClick={() => setActive(i)}
+              title={p.exists ? p.abs : `文件不存在: ${p.abs}`}
+            >
+              {p.label}{!p.exists && ' ⚠'}
+            </button>
+          ))}
+        </div>
+      )}
       {pathEditor}
       <div className="papers-body">
-        <div className="papers-viewer">
+        <div className="papers-viewer" style={viewerStyle} onMouseUp={onViewerResize}>
           <div className="papers-viewer-head">
             <span className="muted">
-              {cur.exists && cur.mtime ? `最新编译: ${new Date(cur.mtime * 1000).toLocaleString()} (${formatTimeAgo(cur.mtime * 1000)})` : ''}
+              {cur.label}{cur.exists && cur.mtime ? ` · 最新编译 ${new Date(cur.mtime * 1000).toLocaleString()} (${formatTimeAgo(cur.mtime * 1000)})` : ''}
             </span>
-            <button className="tool" onClick={load}>↻ 刷新 PDF</button>
+            <span>
+              {(viewerW || viewerH) && (
+                <button className="tool" title="恢复 PDF 区默认尺寸" onClick={() => {
+                  setViewerW(0); setViewerH(0)
+                  localStorage.removeItem('board.papers.viewerW'); localStorage.removeItem('board.papers.viewerH')
+                }}>⤢ 复位尺寸</button>
+              )}
+              <button className="tool" onClick={load}>↻ 刷新 PDF</button>
+            </span>
           </div>
           {cur.exists ? (
             <div className="papers-iframe-wrap">

@@ -1377,8 +1377,14 @@ button.select-tool.on {
 }
 .papers-tab.on { background: var(--ink); color: var(--paper); border-color: var(--ink); }
 .papers-body { display: flex; gap: 14px; flex: 1; min-height: 0; }
-.papers-viewer { flex: 1; min-width: 0; border: 1px solid var(--line); background: var(--paper-deep); display: flex; flex-direction: column; }
-.papers-viewer-head { display: flex; justify-content: space-between; align-items: center; padding: 4px 8px; border-bottom: 1px solid var(--line); font-size: 11px; }
+.papers-viewer {
+  flex: 1; min-width: 320px; border: 1px solid var(--line); background: var(--paper-deep);
+  display: flex; flex-direction: column;
+  /* 可拉动: 右下角 resize 手柄,尺寸记 localStorage */
+  resize: both; overflow: auto; max-width: 100%;
+}
+.papers-viewer-head { display: flex; justify-content: space-between; align-items: center; padding: 4px 8px; border-bottom: 1px solid var(--line); font-size: 11px; gap: 8px; }
+.papers-viewer-head > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .papers-iframe-wrap { position: relative; flex: 1; min-height: 0; display: flex; }
 .papers-iframe { width: 100%; flex: 1; border: none; display: block; transition: opacity .3s ease; }
 .pdf-loading, .loading-wrap {
@@ -1405,8 +1411,13 @@ button.select-tool.on {
 }
 
 /* 论文审阅: 路径编辑 + 部位选择 + 已有 issue */
-.papers-pathedit { margin-bottom: 10px; font-size: 12px; }
-.papers-paths { display: flex; flex-direction: column; gap: 4px; }
+.papers-pathedit { margin-bottom: 8px; font-size: 12px; }
+.papers-paths-toggle {
+  background: none; border: none; cursor: pointer; color: var(--ink-soft);
+  font-family: var(--mono); font-size: 11px; padding: 2px 0; display: flex; gap: 6px; align-items: center;
+}
+.papers-paths-toggle:hover { color: var(--ink); }
+.papers-paths { display: flex; flex-direction: column; gap: 4px; padding: 6px 0 2px 14px; }
 .papers-pathrow code { font-family: var(--mono); font-size: 11px; background: var(--paper-deep); padding: 2px 6px; word-break: break-all; }
 .papers-patharea { font-family: var(--mono); font-size: 12px; min-height: 80px; background: var(--paper-deep); border: 1px solid var(--line); padding: 6px; color: var(--ink); }
 .papers-seclabel { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
