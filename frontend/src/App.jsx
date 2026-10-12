@@ -343,12 +343,12 @@ const FOLD_ALL_EVENT = 'board:fold-all'
 // 一键收起/展开: 广播给当前挂载的 Fold(未挂载的区不受影响,挂载时按 localStorage 恢复)
 const foldAll = (open) => window.dispatchEvent(new CustomEvent(FOLD_ALL_EVENT, { detail: !!open }))
 
-function Fold({ id, title, en, summary, narrowCollapse = true, className = '', children }) {
+function Fold({ id, title, en, summary, narrowCollapse = true, defaultCollapsed = false, className = '', children }) {
   const [open, setOpen] = useState(() => {
     const saved = localStorage.getItem(foldKey(id))
     if (saved === '1') return true
     if (saved === '0') return false
-    return narrowCollapse ? !isNarrow() : true
+    return defaultCollapsed ? false : (narrowCollapse ? !isNarrow() : true)
   })
   useEffect(() => {
     const onAll = (e) => {
@@ -403,7 +403,7 @@ function TimelineStrip({ timeline }) {
     ? `${timeline.venue || ''} · ${next.label} ${formatDateMs(Date.parse(next.date))} · 剩 ${daysUntilMs(Date.parse(next.date)).toFixed(1)} 天`
     : `${timeline.venue || ''} · 全部日期已过`
   return (
-    <Fold id="timeline" className="timeline-fold" title="时间线" en="Timeline" summary={summary}>
+    <Fold id="timeline" className="timeline-fold" title="时间线" en="Timeline" summary={summary} defaultCollapsed={true}>
     <div className="timeline-bar">
       <div className="timeline-goal">{timeline.goal || timeline.venue}</div>
       <div className="timeline-track">
@@ -2942,8 +2942,10 @@ export default function App() {
       )}
       <div className="topbar">
         <div className="masthead">
-          <h1>{board.title}</h1>
-          <WorkspaceSwitcher ws={ws} related={related} onSwitch={switchWorkspace} notify={notify} />
+          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+            <h1>{board.title}</h1>
+            <WorkspaceSwitcher ws={ws} related={related} onSwitch={switchWorkspace} notify={notify} />
+          </div>
           <span className="issue-line">
             {timelines.length > 0 ? (
               <>
