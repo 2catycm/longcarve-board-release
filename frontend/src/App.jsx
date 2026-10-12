@@ -2125,7 +2125,14 @@ function PapersView({ notify, onCreateIssue, issues, onOpen }) {
           {papers.map((p) => (
             <div key={p.path} className="papers-pathrow">
               <code title={p.abs}>{p.abs}</code>
-              {!p.exists && <span className="muted"> ⚠ 不存在</span>}
+              {!p.exists ? (
+                <span className="muted"> ⚠ 不存在</span>
+              ) : (
+                <span className="muted">
+                  {' '}· 更新于 {p.mtime ? formatTimeAgo(p.mtime * 1000) : '未知'}
+                  {p.mtime ? ` (${new Date(p.mtime * 1000).toLocaleString()})` : ''}
+                </span>
+              )}
             </div>
           ))}
           <button className="tool" onClick={() => {
@@ -2181,10 +2188,16 @@ function PapersView({ notify, onCreateIssue, issues, onOpen }) {
       {pathEditor}
       <div className="papers-body">
         <div className="papers-viewer">
+          <div className="papers-viewer-head">
+            <span className="muted">
+              {cur.exists && cur.mtime ? `最新编译: ${new Date(cur.mtime * 1000).toLocaleString()} (${formatTimeAgo(cur.mtime * 1000)})` : ''}
+            </span>
+            <button className="tool" onClick={load}>↻ 刷新 PDF</button>
+          </div>
           {cur.exists ? (
-            <iframe title={cur.label} src={fileUrl(cur.path)} className="papers-iframe" />
+            <iframe key={cur.mtime || 0} title={cur.label} src={fileUrl(cur.path)} className="papers-iframe" />
           ) : (
-            <div className="docs-note">文件不存在: <code>{cur.abs}</code>。先编译产出 PDF,再刷新。</div>
+            <div className="docs-note">文件不存在: <code>{cur.abs}</code>。先编译产出 PDF,再点右上角刷新。</div>
           )}
         </div>
         <div className="papers-side">
@@ -2656,6 +2669,23 @@ export default function App() {
     if (!timeline || timeline.next_date_id == null) return null
     return timeline.dates.find((d) => d.id === timeline.next_date_id) || null
   }, [timeline])
+  // 倒计时进度条: 从「上一个关键日期(或时间线最早日期)」到「下一个 ddl」之间走了多少。
+  // 没有上一个日期就用 14 天窗口兜底,让进度条有意义而不是一上来就满/空。
+  const ddlProgress = useMemo(() => {
+    if (!nextEntry) return null
+    const target = Date.parse(nextEntry.date)
+    if (Number.isNaN(target)) return null
+    const sorted = (timeline?.dates || [])
+      .map((d) => Date.parse(d.date))
+      .filter((m) => !Number.isNaN(m) && m < target)
+      .sort((a, b) => a - b)
+    const start = sorted.length ? sorted[sorted.length - 1] : target - 14 * 86400000
+    const now = Date.now()
+    const span = target - start
+    if (span <= 0) return null
+    const ratio = Math.max(0, Math.min(1, (now - start) / span))
+    return { ratio, overdue: now > target }
+  }, [nextEntry, timeline])
 
   const pendingCount = useMemo(() => issues.filter((i) => i.commit_pending).length, [issues])
   const visible = scoped.filter((i) =>
@@ -2890,6 +2920,16 @@ export default function App() {
       .catch((e) => { setError(e.message); throw e })
   }
 
+  // 计算相对时间 (刚刚/几分钟前/几小时前/几天前)
+  const formatTimeAgo = (ms) => {
+    if (!ms) return '未知'
+    const diff = Date.now() - ms
+    if (diff < 60000) return '刚刚'
+    if (diff < 3600000) return `${Math.floor(diff / 60000)} 分钟前`
+    if (diff < 86400000) return `${Math.floor(diff / 3600000)} 小时前`
+    return `${Math.floor(diff / 86400000)} 天前`
+  }
+
   return (
     <div className="app">
       <SyncBar notify={notify} />
@@ -2918,7 +2958,14 @@ export default function App() {
                   ))}
                 </select>
                 {nextEntry ? (
-                  <span className="deadline"> · {nextEntry.label} 北京时间 {formatDateMs(Date.parse(nextEntry.date))}，剩 {daysUntilMs(Date.parse(nextEntry.date)).toFixed(1)} 天</span>
+                  <>
+                    <span className="deadline"> · {nextEntry.label} 北京时间 {formatDateMs(Date.parse(nextEntry.date))}，剩 {daysUntilMs(Date.parse(nextEntry.date)).toFixed(1)} 天</span>
+                    {ddlProgress && (
+                      <span className="ddl-progress" title={`距 ${nextEntry.label} 已过 ${(ddlProgress.ratio * 100).toFixed(0)}%`}>
+                        <span className={`ddl-progress-fill ${ddlProgress.overdue ? 'overdue' : ''}`} style={{ width: `${(ddlProgress.ratio * 100).toFixed(1)}%` }} />
+                      </span>
+                    )}
+                  </>
                 ) : (
                   <span className="muted"> · 全部日期已过</span>
                 )}
@@ -2927,7 +2974,20 @@ export default function App() {
               <>
                 {board.subtitle}
                 {nearestDeadline && (
-                  <span className="deadline"> · {nearestDeadline.milestone || '最近截止'} 北京时间 {formatDeadline(nearestDeadline)}，剩 {daysUntil(nearestDeadline).toFixed(1)} 天</span>
+                  <>
+                    <span className="deadline"> · {nearestDeadline.milestone || '最近截止'} 北京时间 {formatDeadline(nearestDeadline)}，剩 {daysUntil(nearestDeadline).toFixed(1)} 天</span>
+                    {(() => {
+                      const target = deadlineMs(nearestDeadline)
+                      const start = target - 14 * 86400000
+                      const ratio = Math.max(0, Math.min(1, (Date.now() - start) / (14 * 86400000)))
+                      const overdue = Date.now() > target
+                      return (
+                        <span className="ddl-progress" title={`距截止的 14 天窗口已过 ${(ratio * 100).toFixed(0)}%`}>
+                          <span className={`ddl-progress-fill ${overdue ? 'overdue' : ''}`} style={{ width: `${(ratio * 100).toFixed(1)}%` }} />
+                        </span>
+                      )
+                    })()}
+                  </>
                 )}
               </>
             )}
