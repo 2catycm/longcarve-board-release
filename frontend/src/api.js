@@ -101,6 +101,7 @@ export function makeApi(base = '') {
   saveAiConfig: (body) => request('PUT', '/api/ai-config', body, { base }),
   // 论文产物 PDF: 列表(读 BOARD.md papers:)。文件内容走 /api/papers/file?path=。
   papers: () => get('/api/papers'),
+  savePapers: (papers) => request('PUT', '/api/papers', { papers }, { base }),
   // id 冲突自动修复: {id, keep?, renumber?}。保留一张,其余重编号到新号。
   resolveConflict: (body) => post('/api/conflicts/resolve', body, { label: '修复编号冲突' }),
 

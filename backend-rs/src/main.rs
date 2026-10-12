@@ -147,7 +147,7 @@ async fn main() {
         // 关联项目联邦: 读本仓 BOARD.md 的 related,探活对方 .board_runtime.json
         .route("/api/related", get(handlers::related))
         // 论文产物 PDF: 列表 + 取文件(路径白名单,防穿越)
-        .route("/api/papers", get(handlers::papers))
+        .route("/api/papers", get(handlers::papers).put(handlers::put_papers))
         .route("/api/papers/file", get(handlers::paper_file))
         // id 冲突自动修复: 把撞号的卡重编到新号(保留一张,其余 renumber)
         .route("/api/conflicts/resolve", post(handlers::resolve_conflict))

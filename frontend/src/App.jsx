@@ -26,12 +26,12 @@ const STATUS_COLUMNS = [
 
 // 顶层导航: 各视图是独立页面,互不堆砌
 const NAV_VIEWS = [
-  ['papers', '论文', 'Papers'],
-  ['board', '看板', 'Board'],
-  ['today', '今日', 'Today'],
-  ['knowledge', '知识文档', 'Knowledge'],
+  ['papers', '论文审阅', 'Review'],
+  ['board', '任务看板', 'Board'],
+  ['knowledge', '共识文档', 'Consensus'],
   ['pomodoro', '番茄钟', 'Pomodoro'],
-  ['docs', '文档', 'Docs'],
+  ['today', '今日', 'Today'],
+  ['docs', 'api使用看板', 'API'],
 ]
 
 // 卡片编号冲突横幅: 后端 /api/stats 的 id_conflicts 非空时出现。同屏列出撞号的所有文件,
@@ -2070,20 +2070,21 @@ function AiConfigPanel({ notify }) {
   )
 }
 
-function PapersView({ notify, onCreateIssue }) {
-  const [papers, setPapers] = useState(null)
+function PapersView({ notify, onCreateIssue, issues, onOpen }) {
+  const [data, setData] = useState(null)
   const [active, setActive] = useState(0)
   const [draft, setDraft] = useState('')
   const [composing, setComposing] = useState(false)
-  useEffect(() => {
+  const [section, setSection] = useState('global') // 新建 issue 归属的论文部位
+  const [editingPaths, setEditingPaths] = useState(false)
+  const [pathDraft, setPathDraft] = useState('')
+  const load = useCallback(() => {
     api.papers()
-      .then((list) => { setPapers(list); setActive(0) })
-      .catch(() => setPapers([]))
+      .then((d) => { setData(d); setActive(0) })
+      .catch(() => setData({ papers: [] }))
   }, [])
+  useEffect(() => { load() }, [load])
 
-  // PDF 内容走后端白名单端点,带上 /board 前缀自动检测(http.js 处理)
-  const host = window.location.hostname || '127.0.0.1'
-  // 直接用相对路径让 http.js 的前缀检测生效;iframe src 需要绝对或根相对
   const fileUrl = (p) => {
     const prefix = window.location.pathname.startsWith('/board') ? '/board' : ''
     return `${prefix}/api/papers/file?path=${encodeURIComponent(p)}`
@@ -2092,18 +2093,72 @@ function PapersView({ notify, onCreateIssue }) {
   const submit = () => {
     const t = draft.trim()
     if (!t) return
-    onCreateIssue(t).then(() => setDraft('')).catch(() => {})
+    onCreateIssue(t, section).then(() => setDraft('')).catch(() => {})
   }
 
-  if (papers === null) return <div className="papers"><p className="muted">加载论文列表…</p></div>
+  // 保存 PDF 路径配置(每行一个: "label | path" 或纯 path)
+  const savePaths = () => {
+    const items = pathDraft.split('\n').map((line) => {
+      const s = line.trim()
+      if (!s) return null
+      const [a, b] = s.includes('|') ? s.split('|').map((x) => x.trim()) : [null, s]
+      return b ? { label: a || '', path: b } : { label: '', path: a }
+    }).filter(Boolean)
+    api.savePapers(items)
+      .then((d) => { setData(d); setEditingPaths(false); notify('论文 PDF 配置已保存') })
+      .catch((e) => notify(`保存失败: ${e.message}`))
+  }
+
+  if (data === null) return <div className="papers"><p className="muted">加载论文列表…</p></div>
+  const papers = data.papers || []
+
+  // 当前部位已有的 issue(论文需求, 按 section 过滤)
+  const sectionIssues = (issues || []).filter(
+    (i) => kindOf(i) === 'paper' && (i.section || 'global') === section && i.status !== 'done' && i.status !== 'rejected' && i.status !== 'cancelled',
+  )
+
+  const pathEditor = (
+    <div className="papers-pathedit">
+      {!editingPaths ? (
+        <div className="papers-paths">
+          <span className="docs-k">PDF 绝对路径</span>
+          {papers.map((p) => (
+            <div key={p.path} className="papers-pathrow">
+              <code title={p.abs}>{p.abs}</code>
+              {!p.exists && <span className="muted"> ⚠ 不存在</span>}
+            </div>
+          ))}
+          <button className="tool" onClick={() => {
+            setPathDraft(papers.map((p) => `${p.label} | ${p.path}`).join('\n'))
+            setEditingPaths(true)
+          }}>✎ 修改路径</button>
+        </div>
+      ) : (
+        <div className="papers-paths">
+          <span className="docs-k">每行一个: 标签 | 路径(相对仓库根或绝对路径)</span>
+          <textarea
+            className="papers-patharea"
+            value={pathDraft}
+            onChange={(e) => setPathDraft(e.target.value)}
+            placeholder={`主稿 (ARR) | reference/IRASER-paper/output/arr2610-main.pdf`}
+          />
+          <div className="sheet-actions">
+            <button className="primary" onClick={savePaths}>保存</button>
+            <button onClick={() => setEditingPaths(false)}>取消</button>
+          </div>
+          <span className="muted">仓库根: <code>{data.repo_root}</code></span>
+        </div>
+      )}
+    </div>
+  )
+
   if (papers.length === 0) {
     return (
       <div className="papers">
         <div className="docs-note">
-          还没有配置论文 PDF。在 <code>revision_plan/BOARD.md</code> 的 frontmatter 里加:
-          <pre className="mono">{`papers:\n  - label: 主稿 (ICLR)\n    path: output/iraser-main.pdf`}</pre>
-          路径相对仓库根。配好后刷新本页即可看到 PDF。
+          还没有配置论文 PDF。点下方「修改路径」添加,或在 <code>revision_plan/BOARD.md</code> 的 frontmatter 里加 <code>papers:</code>。
         </div>
+        {pathEditor}
       </div>
     )
   }
@@ -2117,25 +2172,52 @@ function PapersView({ notify, onCreateIssue }) {
             key={p.path}
             className={`papers-tab ${i === active ? 'on' : ''}`}
             onClick={() => setActive(i)}
-            title={p.exists ? p.path : `文件不存在: ${p.path}`}
+            title={p.exists ? p.abs : `文件不存在: ${p.abs}`}
           >
             {p.label}{!p.exists && ' ⚠'}
           </button>
         ))}
       </div>
+      {pathEditor}
       <div className="papers-body">
         <div className="papers-viewer">
           {cur.exists ? (
             <iframe title={cur.label} src={fileUrl(cur.path)} className="papers-iframe" />
           ) : (
-            <div className="docs-note">文件不存在: <code>{cur.path}</code>。先编译产出 PDF,再刷新。</div>
+            <div className="docs-note">文件不存在: <code>{cur.abs}</code>。先编译产出 PDF,再刷新。</div>
           )}
         </div>
         <div className="papers-side">
-          <h3>看着 PDF 提意见</h3>
-          <p className="muted">一句话说清审阅意见/问题,回车或点「建卡」落成一张论文需求卡。</p>
+          <h3>审阅意见 → 建卡</h3>
+          <label className="papers-seclabel">
+            <span>论文部位</span>
+            <select value={section} onChange={(e) => setSection(e.target.value)}>
+              {Object.entries(SECTION_LABEL).map(([k, v]) => <option key={k} value={k}>§{v}</option>)}
+            </select>
+          </label>
+
+          {/* 该部位已有的 issue: 点开查看,避免重复提 */}
+          <div className="papers-existing">
+            <span className="docs-k">本部位已有 {sectionIssues.length} 个未决问题</span>
+            {sectionIssues.length === 0 ? (
+              <p className="muted">暂无,下面提第一个。</p>
+            ) : (
+              <ul>
+                {sectionIssues.slice(0, 12).map((i) => (
+                  <li key={i.id}>
+                    <button className="linkish" onClick={() => onOpen(i.id)} title="点开这张卡">
+                      #{i.id} {i.title}
+                    </button>
+                  </li>
+                ))}
+                {sectionIssues.length > 12 && <li className="muted">… 还有 {sectionIssues.length - 12} 个</li>}
+              </ul>
+            )}
+          </div>
+
+          <p className="muted">在「{SECTION_LABEL[section]}」部位提新意见,建的卡会归到这个部位。</p>
           <textarea
-            placeholder="例如: 3.2 节增益定义与图 2 不一致,需要核对"
+            placeholder={`例如: ${SECTION_LABEL[section]}的某处与图表不一致…`}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onCompositionStart={() => setComposing(true)}
@@ -2145,7 +2227,7 @@ function PapersView({ notify, onCreateIssue }) {
             }}
           />
           <div className="sheet-actions">
-            <button className="primary" onClick={submit} disabled={!draft.trim()}>建卡(⌘/Ctrl+Enter)</button>
+            <button className="primary" onClick={submit} disabled={!draft.trim()}>在「{SECTION_LABEL[section]}」建卡(⌘/Ctrl+Enter)</button>
           </div>
         </div>
       </div>
@@ -2796,12 +2878,15 @@ export default function App() {
   const nRemote = issues.filter((i) => selected.has(i.id) && targetOf(i.mode) === 'remote').length
   const nLocal = selected.size - nRemote
 
-  // 从「论文」面板快速建卡: 协作者看 PDF 时提审阅意见,一句话落成一张卡(论文需求)。
-  const createIssueFromPaper = (title) => {
+  // 从「论文审阅」面板快速建卡: 协作者看 PDF 时提审阅意见,一句话落成一张卡(论文需求)。
+  // section 指定论文部位,建的卡自动归到该部位。
+  const createIssueFromPaper = (title, section) => {
     const t = (title || '').trim()
     if (!t) return Promise.resolve()
-    return api.createIssue({ title: t, mode: 'text_simple', priority: 'P1', group: '90_inbox', origin: 'human_l1', kind: 'paper' })
-      .then((card) => { refresh(); notify(`已建卡 #${card.id}: ${t}`); return card })
+    const payload = { title: t, mode: 'text_simple', priority: 'P1', group: '90_inbox', origin: 'human_l1', kind: 'paper' }
+    if (section) payload.section = section
+    return api.createIssue(payload)
+      .then((card) => { refresh(); notify(`已建卡 #${card.id}${section ? ` (${section})` : ''}: ${t}`); return card })
       .catch((e) => { setError(e.message); throw e })
   }
 
@@ -2971,7 +3056,7 @@ export default function App() {
 
       {view === 'docs' && <DocsView notify={notify} />}
 
-      {view === 'papers' && <PapersView notify={notify} onCreateIssue={createIssueFromPaper} />}
+      {view === 'papers' && <PapersView notify={notify} onCreateIssue={createIssueFromPaper} issues={issues} onOpen={setOpenId} />}
 
       {/* 知识文档视图: kind=doc 的卡片单独展示,不混入看板任务流 */}
       {view === 'knowledge' && <KnowledgeView issues={issues} onOpen={setOpenId} />}

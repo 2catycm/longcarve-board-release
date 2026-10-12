@@ -205,3 +205,52 @@ pub fn to_json(c: &BoardConfig) -> Json {
         "frontmatter_broken": c.frontmatter_broken,
     })
 }
+
+/// 把 papers 列表写回 BOARD.md 的 frontmatter。整体替换 `papers:` 段,其余保留。
+///
+/// 读原文 → 拆 frontmatter → 用 serde_yaml 解析成 Mapping → 替换 papers 键 → 回写。
+/// 没有 frontmatter 的 BOARD.md 会被补上一段(只含 papers)。
+pub fn write_papers(cards_dir: &Path, items: &[(String, String)]) -> std::io::Result<()> {
+    let path = board_md_path(cards_dir);
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    // 构造 papers 的 YAML 值(序列)
+    let papers_seq: Vec<Yaml> = items
+        .iter()
+        .map(|(label, p)| {
+            let mut m = serde_yaml::Mapping::new();
+            m.insert(Yaml::String("label".into()), Yaml::String(label.clone()));
+            m.insert(Yaml::String("path".into()), Yaml::String(p.clone()));
+            Yaml::Mapping(m)
+        })
+        .collect();
+
+    let (fm, body) = match crate::model::split_frontmatter(&text) {
+        Some((fm, body)) => (fm, body),
+        None => (String::new(), text.clone()),
+    };
+    // 解析原 frontmatter(空则空映射),替换 papers
+    let mut map: serde_yaml::Mapping = if fm.trim().is_empty() {
+        serde_yaml::Mapping::new()
+    } else {
+        match serde_yaml::from_str::<Yaml>(&fm) {
+            Ok(Yaml::Mapping(m)) => m,
+            _ => serde_yaml::Mapping::new(),
+        }
+    };
+    map.insert(Yaml::String("papers".into()), Yaml::Sequence(papers_seq));
+    let new_fm = serde_yaml::to_string(&Yaml::Mapping(map))
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+    let out = format!("---\n{}---\n\n{}\n", new_fm, body.trim_matches('\n'));
+    atomic_write_board(&path, &out)
+}
+
+/// BOARD.md 的原子写(先写 tmp 再 rename)。
+fn atomic_write_board(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("md.tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}

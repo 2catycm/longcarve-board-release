@@ -1481,8 +1481,8 @@ pub async fn related(State(state): State<Arc<AppState>>) -> R<AxJson<Json>> {
 
 /// GET /api/papers —— 论文产物 PDF 列表(读 BOARD.md 的 `papers:`)。
 ///
-/// 返回 [{label, path, exists, size}]。path 原样回传(相对仓库根),前端用
-/// /api/papers/file?path=... 取内容。只读。
+/// 返回 [{label, path, abs, exists, size}]。path 相对仓库根,abs 绝对路径(供人核对/修改)。
+/// 前端用 /api/papers/file?path=... 取内容。只读。
 pub async fn papers(State(state): State<Arc<AppState>>) -> R<AxJson<Json>> {
     let cfg = board::load(&state.store.cards_dir);
     let repo_root = crate::repo_root();
@@ -1495,12 +1495,54 @@ pub async fn papers(State(state): State<Arc<AppState>>) -> R<AxJson<Json>> {
             json!({
                 "label": p.label,
                 "path": p.path,
+                "abs": abs.to_string_lossy(),
                 "exists": abs.exists(),
                 "size": meta.as_ref().map(|m| m.len()).unwrap_or(0),
             })
         })
         .collect();
-    Ok(AxJson(Json::Array(out)))
+    Ok(AxJson(json!({
+        "papers": out,
+        "repo_root": repo_root.to_string_lossy(),
+        "board_md": board::board_md_path(&state.store.cards_dir).to_string_lossy(),
+    })))
+}
+
+/// PUT /api/papers —— 前端改论文 PDF 配置,写回 BOARD.md 的 `papers:`。
+///
+/// body: {papers: [{label, path}, ...]}。path 相对仓库根(也接受绝对路径,会尝试转相对)。
+/// 整体替换 papers: 段;其余 frontmatter 字段原样保留。
+pub async fn put_papers(
+    State(state): State<Arc<AppState>>,
+    AxJson(b): AxJson<Json>,
+) -> R<AxJson<Json>> {
+    let items = b.get("papers").and_then(|v| v.as_array())
+        .ok_or_else(|| AppError::new(422, "缺少 papers 数组"))?;
+    let repo_root = crate::repo_root();
+    // 规整每一项: 绝对路径→相对仓库根;label 缺省用文件名
+    let mut norm: Vec<(String, String)> = Vec::new();
+    for it in items {
+        let mut path = it.get("path").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        if path.is_empty() {
+            continue;
+        }
+        // 绝对路径尝试转相对(落在仓库根下才转,否则原样留)
+        if path.starts_with('/') {
+            if let Ok(rel) = std::path::Path::new(&path).strip_prefix(&repo_root) {
+                path = rel.to_string_lossy().to_string();
+            }
+        }
+        let label = it.get("label").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let label = if label.is_empty() {
+            std::path::Path::new(&path).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| path.clone())
+        } else {
+            label
+        };
+        norm.push((label, path));
+    }
+    board::write_papers(&state.store.cards_dir, &norm)
+        .map_err(|e| AppError::new(500, format!("写 BOARD.md 失败: {}", e)))?;
+    papers(State(state)).await
 }
 
 /// GET /api/papers/file?path=... —— 返回某个 PDF 的二进制内容。
