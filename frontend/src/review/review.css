@@ -36,7 +36,15 @@
   font-size: 14px;
   line-height: 1.65;
   background: var(--rv-bg);
-  min-height: 100%;
+  /* 审稿页是长列表(镜像视图可达上万像素): 必须由模块自己滚动。
+     .app 是 height:100dvh 的 flex 列,顶栏 + 本模块 = 超出视口;
+     若本模块只写 min-height:100% 而不成为滚动容器,内容会溢出 .app,
+     把文档撑到上万像素 —— 顶栏留在文档顶部、后续内容却从视口顶端开始画,
+     于是「看板/今日/…/审稿」这排标签栏在 #/review 下看不见(2026-11-15 实测)。
+     与 board/papers/search 等视图一致: 模块内滚,文档高度恒等于视口。 */
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 /* longcarve 皮肤: 全部映射到 board 的 :root editorial tokens */

@@ -150,7 +150,7 @@ cat <cards_dir>/00_advisor/158_*.md # 读一张卡
 | 方法 | 端点 | 说明 |
 | --- | --- | --- |
 | GET | `/api/search?q=…` | BM25(词法)+ 向量(语义)混合检索,RRF 融合。参数 `k`、`mode=auto\|bm25\|semantic\|hybrid`、过滤 `status`/`kind`/`group`/`priority`/`section`/`milestone`/`origin`(逗号分隔多值) |
-| GET | `/api/search/status` | 索引状态(卡片数、向量覆盖率、`state`、`last_error`) |
+| GET | `/api/search/status` | 索引状态(卡片数、向量覆盖率、`state`、`last_error`、`builds`/`build_waits` 重建计数) |
 | GET | `/api/issues/{id}/similar?k=8` | 相关卡:用该卡自身的向量/正文检索,排除自己 |
 
 词法侧中英混排:CJK 按 bigram 切词、英文小写词元;语义侧默认走本机 ollama 的
@@ -159,6 +159,13 @@ cat <cards_dir>/00_advisor/158_*.md # 读一张卡
 ollama 不可用时自动降级为 BM25,响应 `mode` 字段说明实际用了哪一路,不会报错。
 向量按 chunk 文本 sha256 缓存在 `<cards_dir>/../.board_index/`(不进 git)。
 代码在 `backend-rs/src/search.rs`。
+
+**新鲜度与并发(卡 #567)**: 磁盘是唯一事实源,每请求 stat 一遍,指纹 =
+`path + mtime + ctime + size`;带 ctime 是因为 `rsync -a` / `tar -x` / 备份回滚能把
+mtime 原样复原(等长改写 size 也不变),少了它索引会永久停在旧内容。指纹变了就在查询
+路径上重建(550 卡 130ms / 2200 卡 320ms),并发撞同一份新指纹只重建一次
+(`builds` 只 +1、`build_waits` 记合并掉的次数),已算过的 chunk 向量按 sha256 直接填进
+新索引,所以改卡不会让 `mode=semantic` 短暂 503。
 
 ### 审稿子模块 `/api/review`(审稿原文、讨论线程与回复卡)
 

@@ -20,7 +20,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -747,6 +747,10 @@ pub struct Engine {
     /// 用 `tokio::sync::Mutex` 而不是 std 的: 等锁期间要让出线程,
     /// 否则一次 320ms 的重建会把整个 worker 线程连同一串排队请求一起卡住。
     build_gate: tokio::sync::Mutex<()>,
+    /// 真正建过几次索引 / 有几次是等在闸门外面的。`/api/search/status` 暴露,
+    /// 让"改一张卡却重建了 N 遍"这种退化不必再靠压测才能发现(卡 #567)。
+    builds: AtomicU64,
+    build_waits: AtomicU64,
     warming: Mutex<HashSet<String>>,
     cache: Mutex<VecCache>,
     vectors_ready: AtomicBool,
@@ -765,33 +769,93 @@ impl Engine {
             embedder: Embedder::from_env(),
             idxs: RwLock::new(Vec::new()),
             build_gate: tokio::sync::Mutex::new(()),
+            builds: AtomicU64::new(0),
+            build_waits: AtomicU64::new(0),
             warming: Mutex::new(HashSet::new()),
             cache: Mutex::new(cache),
             vectors_ready: AtomicBool::new(false),
         }
     }
 
-    /// 取当前 fingerprint 的索引;没有就现建(500 张卡量级只要几十毫秒)。
-    /// 缺失索引时用 single-flight 闸门，避免并发查询重复重建。
-    pub async fn index(&self, snap: &Snapshot, cards_dir: &Path) -> Arc<Index> {
-        if let Ok(g) = self.idxs.read() {
-            if let Some(i) = g.iter().find(|i| i.fingerprint == snap.fingerprint) {
-                return i.clone();
-            }
+    /// 从索引缓存里找这个 fingerprint 的索引(纯内存查找,不建)。
+    fn cached(&self, fingerprint: &str) -> Option<Arc<Index>> {
+        let g = self.idxs.read().ok()?;
+        g.iter().find(|i| i.fingerprint == fingerprint).cloned()
+    }
+
+    /// 取当前 fingerprint 的索引;没有就现建。
+    ///
+    /// **single-flight**: 并发查询撞上同一份新 fingerprint 时只有第一个真建,
+    /// 其余等它建完直接命中缓存。慢路径走 `spawn_blocking`,不占 async worker。
+    pub async fn index(&self, snap: Arc<Snapshot>, cards_dir: &Path) -> Arc<Index> {
+        if let Some(i) = self.cached(&snap.fingerprint) {
+            return i;
         }
+        self.build_waits.fetch_add(1, Ordering::Relaxed);
         let _gate = self.build_gate.lock().await;
-        if let Ok(g) = self.idxs.read() {
-            if let Some(i) = g.iter().find(|i| i.fingerprint == snap.fingerprint) {
-                return i.clone();
-            }
+        // 排队期间可能已经有人建好了同一版
+        if let Some(i) = self.cached(&snap.fingerprint) {
+            return i;
         }
-        let idx = Arc::new(build_index(snap, cards_dir));
+        self.builds.fetch_add(1, Ordering::Relaxed);
+        let snap2 = snap.clone();
+        let dir = cards_dir.to_path_buf();
+        let built = match tokio::task::spawn_blocking(move || build_index(&snap2, &dir)).await {
+            Ok(i) => i,
+            // spawn_blocking 只会在 panic 时返回 Err;此时退回同步建,保证查询不失败
+            Err(_) => build_index(&snap, cards_dir),
+        };
+        let idx = Arc::new(built);
+        // 立刻用内容寻址的向量池把已经算过的 chunk 填进去。
+        // 这一步让"改一张卡"之后语义路**不断档**: 只有那一张卡暂时没有向量,
+        // 而不是整个索引 503(2026-11-15 实测: 改卡后 mode=semantic 直接 503,
+        // hybrid 掉回纯 BM25,直到 warm 跑完)。
+        self.seed_vectors_from_cache(&idx);
         if let Ok(mut w) = self.idxs.write() {
             w.retain(|i| i.fingerprint != idx.fingerprint);
             w.insert(0, idx.clone());
             w.truncate(2); // 只留最近两份,改一张卡就重建,不需要留一长串
         }
         idx
+    }
+
+    /// 用内容寻址的向量池(`chunk sha256 -> 向量`)把能填的 chunk 向量填进新索引。
+    ///
+    /// 只填"这张卡的**每个** chunk 都命中缓存"的卡: 缺一块就整张留空,
+    /// 交给 `warm()` 补齐 —— 半张卡的向量会让相似度静默偏低,比没有更糟。
+    fn seed_vectors_from_cache(&self, idx: &Arc<Index>) {
+        if !self.embedder.enabled {
+            return;
+        }
+        let Ok(cache) = self.cache.lock() else { return };
+        let mut out: Vec<Option<Vec<Vec<f32>>>> = Vec::with_capacity(idx.chunks.len());
+        let mut filled = 0usize;
+        for chunks in idx.chunks.iter() {
+            let mut vs = Vec::with_capacity(chunks.len());
+            let mut complete = true;
+            for c in chunks {
+                match cache.map.get(&hash_text(c)) {
+                    Some(v) => vs.push(v.clone()),
+                    None => {
+                        complete = false;
+                        break;
+                    }
+                }
+            }
+            if complete && !vs.is_empty() {
+                filled += 1;
+                out.push(Some(vs));
+            } else {
+                out.push(None);
+            }
+        }
+        if filled == 0 {
+            return;
+        }
+        if let Ok(mut g) = idx.vectors.write() {
+            *g = Some(out);
+        }
+        self.vectors_ready.store(true, Ordering::Relaxed);
     }
 
     /// 后台把缺失的 chunk 向量补齐(幂等: 同一 fingerprint 同时只跑一个)。
@@ -827,9 +891,19 @@ impl Engine {
     }
 
     async fn warm(&self, snap: Arc<Snapshot>, idx: Arc<Index>) -> Result<(), String> {
-        // 已经算过的直接用
-        if idx.vectors.read().map(|v| v.is_some()).unwrap_or(false) {
-            return Ok(());
+        // 全都算过了才直接返回。**不能只判 Some** —— `seed_vectors_from_cache`
+        // 会把命中缓存的卡先填进去(改一张卡时这就是 99% 的卡),这时
+        // `vectors` 已经是 Some 但仍有缺失,提前返回会让那张改过的卡永远没有向量。
+        {
+            let guard = idx
+                .vectors
+                .read()
+                .map_err(|_| "vectors poisoned".to_string())?;
+            if let Some(vs) = guard.as_ref() {
+                if vs.len() == idx.chunks.len() && vs.iter().all(|x| x.is_some()) {
+                    return Ok(());
+                }
+            }
         }
         // 1) 收集每张卡缺的 chunk
         let mut missing: Vec<(u32, usize, [u8; 32], String)> = Vec::new();
@@ -943,6 +1017,10 @@ impl Engine {
             },
             "index_dir": self.index_dir.to_string_lossy(),
             "fingerprint": idx.fingerprint,
+            // 重建统计: 这是"索引有没有反复重算"的唯一证据。改一张卡只该 +1;
+            // 若并发查询把它顶成 +N,说明 single-flight 失效(卡 #567 的病根)。
+            "builds": self.builds.load(Ordering::Relaxed),
+            "build_waits": self.build_waits.load(Ordering::Relaxed),
         })
     }
 

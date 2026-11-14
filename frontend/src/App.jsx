@@ -1949,7 +1949,7 @@ const API_DOCS = [
     title: '检索 · 找旧卡/定案',
     items: [
       { m: 'GET', p: '/api/search?q=学习率审计&k=20', d: '混合检索(BM25 词法 + bge-m3 向量, RRF 融合)。可加 mode=auto|bm25|semantic|hybrid, 过滤 status/kind/group/priority/section/milestone/origin(逗号分隔)。返回 hit 的 snippet + highlights, 以及 bm25_rank / semantic_rank。' },
-      { m: 'GET', p: '/api/search/status', d: '索引状态: 卡片数、词元数、向量覆盖率、embedding 端点/模型、当前是 ready 还是 building/unavailable' },
+      { m: 'GET', p: '/api/search/status', d: '索引状态: 卡片数、词元数、向量覆盖率、embedding 端点/模型、state(ready/building/partial/unavailable)、builds/build_waits(重建次数与合并掉的并发重建)' },
       { m: 'GET', p: '/api/issues/524/similar?k=8', d: '相关卡(查「同一件事以前怎么定的」): 用这张卡自己的向量/正文去检索, 排除自己' },
     ],
   },
@@ -2227,6 +2227,15 @@ function DocsView({ notify }) {
             RRF(两路各取前 N 名,按名次加权求和,向量权重 0.7)。响应里的 <code>mode</code>
             是「这次实际用的」哪一路: ollama 没起时自动退回 <code>bm25</code>,不会 500;
             <code>/api/search/status</code> 会给出 <code>state: unavailable</code> 与 <code>last_error</code>。
+          </span></div>
+          <div className="docs-line"><span className="docs-k">新鲜度</span><span className="docs-desc">
+            磁盘是唯一事实源: 每个请求 stat 一遍卡片目录,指纹(path + mtime + <b>ctime</b> + size)
+            一变就在查询路径上重建索引(550 卡约 130ms,2200 卡约 320ms)。
+            指纹带 ctime 是因为 <code>rsync -a</code> / <code>tar -x</code> / 备份回滚能把 mtime
+            原样复原,只有 ctime 改不动。并发撞上同一份新指纹时只重建一次,其余等它
+            (<code>/api/search/status</code> 的 <code>builds</code> / <code>build_waits</code> 可验证);
+            已有向量按 chunk sha256 直接填进新索引,所以改一张卡后
+            <code>mode=semantic</code> 不会短暂 503(实测 2200 卡重启到语义就绪 460ms)。
           </span></div>
           <div className="docs-line"><span className="docs-k">环境变量</span><span className="docs-desc">
             <code>BOARD_EMBED_URL</code>(默认 <code>http://127.0.0.1:11434</code>)、

@@ -2236,7 +2236,10 @@ pub async fn search_cards(
     }
     let opts = parse_search_opts(&q, query.trim(), None)?;
     let snap = state.store.snapshot();
-    let idx = state.search.index(&snap, &state.store.cards_dir).await;
+    let idx = state
+        .search
+        .index(snap.clone(), &state.store.cards_dir)
+        .await;
     state.search.kick_vectors(snap.clone(), idx.clone());
     if opts.mode == "semantic" && !state.search.semantic_available(&idx) {
         return Err(AppError::new(
@@ -2267,7 +2270,10 @@ pub async fn search_cards(
 /// `GET /api/search/status` —— 索引状态(前端文档页/排查用)。
 pub async fn search_status(State(state): State<Arc<AppState>>) -> R<AxJson<Json>> {
     let snap = state.store.snapshot();
-    let idx = state.search.index(&snap, &state.store.cards_dir).await;
+    let idx = state
+        .search
+        .index(snap.clone(), &state.store.cards_dir)
+        .await;
     Ok(AxJson(state.search.status(&idx)))
 }
 
@@ -2282,7 +2288,10 @@ pub async fn similar_issues(
 ) -> R<Response> {
     let card = get_card(&state, id)?;
     let snap = state.store.snapshot();
-    let idx = state.search.index(&snap, &state.store.cards_dir).await;
+    let idx = state
+        .search
+        .index(snap.clone(), &state.store.cards_dir)
+        .await;
     state.search.kick_vectors(snap.clone(), idx.clone());
     // 卡片号查不到 = 文件不在,get_card 已经 404 了
     let title = card

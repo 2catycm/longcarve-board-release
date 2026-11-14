@@ -131,7 +131,7 @@ async fn main() {
         tokio::spawn(async move {
             loop {
                 let snap = st.store.snapshot();
-                let idx = st.search.index(&snap, &st.store.cards_dir).await;
+                let idx = st.search.index(snap.clone(), &st.store.cards_dir).await;
                 st.search.kick_vectors(snap.clone(), idx);
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
             }
