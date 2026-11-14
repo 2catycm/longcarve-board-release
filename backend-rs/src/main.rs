@@ -15,7 +15,9 @@ mod doctor;
 mod focus;
 mod handlers;
 mod model;
+mod papers;
 mod review;
+mod search;
 mod store;
 mod timelines;
 mod yamlutil;
@@ -107,7 +109,23 @@ async fn main() {
         timelines: Arc::new(timelines::TimelineStore::new(timelines_dir)),
         focus_path,
         ai_commit: Arc::new(ai_commit::AiCommit::new()),
+        search: Arc::new(search::Engine::new(&cards_dir)),
     });
+
+    // 启动即在后台把 BM25 + 向量索引建好: 第一次搜索就能用混合检索。
+    // 之后每 60 秒对一次 fingerprint,人/agent 改过的卡不必等下一次查询才进语义索引。
+    // 不 await —— ollama 没起时这里会失败,但检索会自动落到 BM25,不能拖慢启动。
+    {
+        let st = state.clone();
+        tokio::spawn(async move {
+            loop {
+                let snap = st.store.snapshot();
+                let idx = st.search.index(&snap, &st.store.cards_dir);
+                st.search.kick_vectors(snap.clone(), idx);
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            }
+        });
+    }
 
     let app = Router::new()
         .route("/api/review/workspace", get(review::workspace))
@@ -143,8 +161,14 @@ async fn main() {
             get(handlers::get_timeline).patch(handlers::patch_timeline).delete(handlers::delete_timeline),
         )
         .route("/api/next", get(handlers::next_issues))
+        // 检索: BM25 + 向量混合。改检索逻辑看 src/search.rs。
+        .route("/api/search", get(handlers::search_cards))
+        .route("/api/search/status", get(handlers::search_status))
+        .route("/api/issues/{id}/similar", get(handlers::similar_issues))
         // 看板自身的抬头 / 副标 / 来源排序 / 外部论文关键词(读 BOARD.md)
         .route("/api/board", get(handlers::board))
+        .route("/api/papers", get(papers::list))
+        .route("/api/papers/file", get(papers::file))
         .route("/api/groups", get(handlers::groups))
         .route("/api/stats", get(handlers::stats))
         // 图表交叉引用: label -> 编号(读 output/label_numbers.json,供前端渲染)

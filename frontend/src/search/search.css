@@ -1,0 +1,87 @@
+/* 检索页 —— 沿用校对桌的纸感: 结果是一叠卡片,命中词用红笔圈出来。 */
+
+.sv {
+  flex: 1;
+  overflow: auto;
+  padding: 18px 26px 48px;
+  max-width: 1080px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.sv-head { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+.sv-head h2 { margin: 0; font-size: 20px; letter-spacing: .01em; }
+.sv-head h2 .en { font-size: 11px; color: var(--ink-soft); letter-spacing: .18em; text-transform: uppercase; }
+.sv-status { margin-left: auto; font-size: 11.5px; color: var(--ink-soft); white-space: nowrap; }
+.sv-status b { color: var(--ink); }
+.sv-ok { color: var(--green); }
+.sv-warn { color: var(--amber); font-size: 11.5px; }
+
+.sv-bar { display: flex; gap: 10px; margin: 14px 0 10px; }
+.sv-input {
+  flex: 1;
+  font-family: var(--serif);
+  font-size: 15px;
+  padding: 10px 14px;
+  border: 1px solid var(--ink);
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: var(--shadow);
+}
+.sv-input:focus { outline: 2px solid var(--red); outline-offset: 1px; }
+.sv-bar .primary { padding: 0 20px; }
+
+.sv-filters { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--ink-soft); }
+.sv-filters label { display: inline-flex; align-items: center; gap: 6px; }
+.sv-filters select {
+  font-family: var(--serif); font-size: 12px;
+  border: 1px solid var(--line); background: var(--card); color: var(--ink); padding: 3px 6px;
+}
+.sv-check input { accent-color: var(--red); }
+
+.sv-empty { margin-top: 40px; color: var(--ink-soft); }
+.sv-empty p { margin: 0 0 10px; }
+.sv-examples { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+.sv-chip {
+  font-family: var(--serif); font-size: 12.5px;
+  border: 1px dashed var(--ink-soft); background: transparent; color: var(--ink);
+  padding: 4px 12px; cursor: pointer; border-radius: 14px;
+}
+.sv-chip:hover { border-style: solid; background: var(--card); }
+
+.sv-list { margin-top: 18px; display: flex; flex-direction: column; gap: 10px; }
+.sv-hit {
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--line);
+  background: var(--card);
+  padding: 10px 14px 11px;
+  cursor: pointer;
+  box-shadow: var(--shadow);
+  transition: transform .06s ease, box-shadow .06s ease;
+}
+.sv-hit:hover { transform: translateY(-1px); box-shadow: var(--shadow-lift); border-left-color: var(--red); }
+.sv-hit-head { display: flex; align-items: baseline; gap: 10px; }
+.sv-id { font-family: var(--mono); font-size: 12px; color: var(--red); flex: none; }
+.sv-title { font-weight: 600; font-size: 14.5px; line-height: 1.35; }
+.sv-score { margin-left: auto; font-size: 10.5px; color: var(--ink-soft); flex: none; }
+.sv-hit-meta { display: flex; gap: 8px; flex-wrap: wrap; margin: 5px 0 6px; font-size: 11px; color: var(--ink-soft); }
+.sv-badge {
+  border: 1px solid var(--line); padding: 0 6px; border-radius: 2px;
+  background: var(--paper-deep); color: var(--ink-soft); font-family: var(--mono); font-size: 10px;
+}
+.sv-st-done { color: var(--green); border-color: var(--green); background: var(--green-soft); }
+.sv-st-doing { color: var(--blue); border-color: var(--blue); background: var(--blue-soft); }
+.sv-st-todo { color: var(--ink-soft); }
+.sv-st-deferred, .sv-st-rejected { color: var(--ink-soft); font-style: italic; }
+.sv-dev { color: var(--purple); border-color: var(--purple); background: var(--purple-soft); }
+.sv-meta { font-family: var(--mono); font-size: 10px; color: var(--ink-soft); }
+.sv-snippet { font-size: 13px; line-height: 1.5; color: var(--ink); }
+.sv-snippet mark { background: var(--red-soft); color: var(--red); padding: 0 1px; }
+.sv-foot { margin-top: 18px; font-size: 11.5px; }
+.sv-foot code { background: var(--paper-deep); padding: 1px 5px; }
+
+@media (max-width: 720px) {
+  .sv { padding: 12px 14px 40px; }
+  .sv-head h2 { font-size: 17px; }
+  .sv-status { margin-left: 0; }
+}

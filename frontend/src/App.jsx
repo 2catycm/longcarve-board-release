@@ -10,6 +10,8 @@ import { outbox, flushOutbox, setOnFail, withPendingOverlay } from './outbox.js'
 import { makeZip } from './zip.js'
 import { readUser, writeUser, clearUser, normalizeUser, GUEST, USER_MAX } from './user.js'
 import ReviewWorkspace from './review/ReviewWorkspace.jsx'
+import PapersWorkspace from './papers/PapersWorkspace.jsx'
+import SearchView from './search/SearchView.jsx'
 // skill 包原文(?raw = 打包时把文件内容内联进来)。「文档」页给人看、给 agent 下载,
 // 内容始终跟仓库里那两份真实文件一致,不另抄一份免得两边漂移。
 import SKILL_MD from '../../../.claude/skills/revision-board-cards/SKILL.md?raw'
@@ -28,6 +30,8 @@ const NAV_VIEWS = [
   ['board', '看板', 'Board'],
   ['today', '今日', 'Today'],
   ['pomodoro', '番茄钟', 'Pomodoro'],
+  ['search', '检索', 'Search'],
+  ['papers', '论文', 'Papers'],
   ['review', '审稿', 'Review'],
   ['docs', '文档', 'Docs'],
 ]
@@ -1735,6 +1739,14 @@ const API_DOCS = [
     ],
   },
   {
+    title: '检索 · 找旧卡/定案',
+    items: [
+      { m: 'GET', p: '/api/search?q=学习率审计&k=20', d: '混合检索(BM25 词法 + bge-m3 向量, RRF 融合)。可加 mode=auto|bm25|semantic|hybrid, 过滤 status/kind/group/priority/section/milestone/origin(逗号分隔)。返回 hit 的 snippet + highlights, 以及 bm25_rank / semantic_rank。' },
+      { m: 'GET', p: '/api/search/status', d: '索引状态: 卡片数、词元数、向量覆盖率、embedding 端点/模型、当前是 ready 还是 building/unavailable' },
+      { m: 'GET', p: '/api/issues/524/similar?k=8', d: '相关卡(查「同一件事以前怎么定的」): 用这张卡自己的向量/正文去检索, 排除自己' },
+    ],
+  },
+  {
     title: '卡片 · 写',
     items: [
       { m: 'POST', p: '/api/issues', d: '建卡。kind 不写=论文需求;dev(看板自身/工具链)默认不在看板上显示', body: { title: '一句话问题', origin: 'human_l2', group: '90_inbox' } },
@@ -1892,6 +1904,40 @@ function DocsView({ notify }) {
         ))}
       </Fold>
 
+      <Fold id="docs-search" title="检索怎么工作" en="Retrieval" narrowCollapse={false} summary="BM25 + 向量 / 降级规则 / 环境变量">
+        <div className="docs-note">
+          卡片到了五百多张,「我记得以前讨论过」比目录更有用。检索是两路并行再融合,
+          代码在 <code>backend-rs/src/search.rs</code>:
+        </div>
+        <div className="docs-group">
+          <div className="docs-line"><span className="docs-k">词法</span><span className="docs-desc">
+            BM25(CJK 按 bigram 切词,英文按小写词元),索引标题×3 + 结构化字段 + 正文;
+            查询串原样出现在标题里的卡会额外加权。稳态查询 &lt; 2ms。
+          </span></div>
+          <div className="docs-line"><span className="docs-k">语义</span><span className="docs-desc">
+            本机 ollama 的 <code>bge-m3</code>(1024 维)。每张卡切 800 字块、最多 12 块,
+            按 chunk 向量的 max/mean 混合打分;向量按 chunk 文本的 sha256 缓存在
+            <code>revision_plan/.board_index/vectors-&lt;model&gt;.bin</code>,改一段只重算一段。
+          </span></div>
+          <div className="docs-line"><span className="docs-k">融合</span><span className="docs-desc">
+            RRF(两路各取前 N 名,按名次加权求和,向量权重 0.7)。响应里的 <code>mode</code>
+            是「这次实际用的」哪一路: ollama 没起时自动退回 <code>bm25</code>,不会 500;
+            <code>/api/search/status</code> 会给出 <code>state: unavailable</code> 与 <code>last_error</code>。
+          </span></div>
+          <div className="docs-line"><span className="docs-k">环境变量</span><span className="docs-desc">
+            <code>BOARD_EMBED_URL</code>(默认 <code>http://127.0.0.1:11434</code>)、
+            <code>BOARD_EMBED_MODEL</code>(默认 <code>bge-m3</code>)、
+            <code>BOARD_EMBED_API=openai</code> 接任意 OpenAI 兼容 <code>/v1/embeddings</code>、
+            <code>BOARD_SEARCH_SEMANTIC=0</code> 只用词法、
+            <code>BOARD_INDEX_DIR</code> 换缓存目录。
+          </span></div>
+        </div>
+        <div className="docs-note">
+          agent 找定案的最短路径: <code>curl -sG localhost:8787/api/search --data-urlencode "q=…" -d status=done -d k=5</code>;
+          新卡开工前先搜一遍,再把相关卡号写进 <code>source</code>/正文,别重复讨论已经定过的事。
+        </div>
+      </Fold>
+
       <Fold id="docs-fields" title="字段取值" en="Enums" narrowCollapse={false} summary="写错会被后端 4xx 挡下">
         <div className="docs-group">
           {[
@@ -1960,12 +2006,41 @@ function DocsView({ notify }) {
 }
 
 export default function App() {
-  // 最小 hash 深链: 挂载时 #/review 直落审稿工作台;之后 hashchange 同步(锚点/query 参数由模块解析)
-  const [view, setView] = useState(() => (location.hash.startsWith('#/review') ? 'review' : 'board'))
+  // 最小 hash 深链: #/review 直落审稿工作台,#/papers 直落论文预览;锚点/query 参数由模块解析
+  const [view, setView] = useState(() => {
+    if (location.hash.startsWith('#/review')) return 'review'
+    if (location.hash.startsWith('#/papers')) return 'papers'
+    if (location.hash.startsWith('#/search')) return 'search'
+    return 'board'
+  })
   useEffect(() => {
-    const onHash = () => { if (location.hash.startsWith('#/review')) setView('review') }
+    const onHash = () => {
+      if (location.hash.startsWith('#/review')) setView('review')
+      else if (location.hash.startsWith('#/papers')) setView('papers')
+      else if (location.hash.startsWith('#/search')) setView('search')
+      else setView((current) => (current === 'papers' || current === 'search' ? 'board' : current))
+    }
     window.addEventListener('hashchange', onHash)
     return () => window.removeEventListener('hashchange', onHash)
+  }, [])
+  const selectView = (next) => {
+    if (next === 'papers') history.replaceState(null, '', '#/papers')
+    else if (next === 'search') history.replaceState(null, '', '#/search')
+    else if (location.hash.startsWith('#/papers') || location.hash.startsWith('#/search')) {
+      history.replaceState(null, '', `${location.pathname}${location.search}`)
+    }
+    setView(next)
+  }
+  // Ctrl/⌘+K 直达检索: 卡片多了以后,"找那张讲过的卡"比翻看板快
+  useEffect(() => {
+    const onKey = (e) => {
+      if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) {
+        e.preventDefault()
+        selectView('search')
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
   }, [])
   // #/review?anchor=8WWr|critical_weaknesses|3 —— | 在 hash 里可能被编码,先 decode 再解析
   const reviewFilter = useMemo(() => {
@@ -2437,7 +2512,7 @@ export default function App() {
             <button
               key={k}
               className={`nav-tab ${view === k ? 'active' : ''}`}
-              onClick={() => setView(k)}
+              onClick={() => selectView(k)}
             >
               {label} <span className="en">{en}</span>
             </button>
@@ -2557,7 +2632,11 @@ export default function App() {
         <TodayView issues={scoped} byId={byId} onOpen={setOpenId} onToggle={toggle} onReject={setRejectId} onPomo={startPomo} />
       )}
 
+      {view === 'search' && <SearchView onOpen={setOpenId} />}
+
       {view === 'docs' && <DocsView notify={notify} />}
+
+      {view === 'papers' && <PapersWorkspace />}
 
       {view === 'review' && (
         <ReviewWorkspace initialFilter={reviewFilter}

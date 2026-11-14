@@ -29,6 +29,8 @@ pub struct AppState {
     pub timelines: Arc<timelines::TimelineStore>,
     pub focus_path: std::path::PathBuf,
     pub ai_commit: Arc<crate::ai_commit::AiCommit>,
+    /// 卡片检索(BM25 + 向量)。见 src/search.rs。
+    pub search: Arc<crate::search::Engine>,
 }
 
 pub struct AppError {
@@ -1452,4 +1454,171 @@ pub async fn assign_focus(State(state): State<Arc<AppState>>, AxJson(b): AxJson<
     Focus::append_log(&mut st, "assign", &log_text, issue_id);
     let saved = f.save(&st).map_err(|e| AppError::new(500, format!("写聚焦状态失败: {}", e)))?;
     Ok(AxJson(focus_payload(&state, &saved)))
+}
+
+// ---------------------------------------------------------------------------
+// 检索
+// ---------------------------------------------------------------------------
+
+/// 取查询参数(别名按顺序,第一个非空者胜出)。
+fn q_get<'a>(q: &'a HashMap<String, String>, keys: &[&str]) -> &'a str {
+    for k in keys {
+        if let Some(v) = q.get(*k) {
+            return v.as_str();
+        }
+    }
+    ""
+}
+
+fn r3(x: f32) -> f32 {
+    (x * 1000.0).round() / 1000.0
+}
+
+fn hit_json(idx: &crate::search::Index, h: &crate::search::Hit, query: &str) -> Json {
+    let d = &idx.docs[h.di as usize];
+    let (snippet, spans) = crate::search::snippet(&d.text, query, 240);
+    json!({
+        "id": d.id,
+        "title": d.title,
+        "status": d.status,
+        "kind": d.kind,
+        "priority": d.priority,
+        "group": d.group,
+        "section": d.section,
+        "milestone": d.milestone,
+        "origin": d.origin,
+        "path": d.path,
+        "score": (h.score * 10000.0).round() / 10000.0,
+        "bm25_rank": h.bm25_rank.map(|r| r + 1),
+        "semantic_rank": h.sem_rank.map(|r| r + 1),
+        "bm25": r3(h.bm25),
+        "semantic": r3(h.sem),
+        "snippet": snippet,
+        // 相对 snippet 的字符区间(char 下标,不是字节),前端按它包 <mark>
+        "highlights": spans,
+    })
+}
+
+fn parse_search_opts<'a>(
+    q: &'a HashMap<String, String>,
+    query: &'a str,
+    exclude: Option<i64>,
+) -> R<crate::search::SearchOpts<'a>> {
+    let mode = {
+        let m = q_get(q, &["mode"]);
+        if m.is_empty() { "auto" } else { m }
+    };
+    if !["auto", "bm25", "semantic", "hybrid"].contains(&mode) {
+        return Err(invalid("mode", mode, &["auto", "bm25", "semantic", "hybrid"]));
+    }
+    let k = q_get(q, &["k", "limit"])
+        .parse::<usize>()
+        .unwrap_or(20)
+        .clamp(1, 200);
+    let mut o = crate::search::SearchOpts::new(query);
+    o.mode = mode;
+    o.k = k;
+    o.status = q_get(q, &["status"]);
+    o.kind = q_get(q, &["kind"]);
+    o.group = q_get(q, &["group"]);
+    o.priority = q_get(q, &["priority"]);
+    o.section = q_get(q, &["section"]);
+    o.milestone = q_get(q, &["milestone"]);
+    o.origin = q_get(q, &["origin"]);
+    o.exclude = exclude;
+    Ok(o)
+}
+
+/// `GET /api/search?q=…`
+///
+/// 混合检索: BM25(词法,中英混排按 CJK bigram 切)+ 向量(bge-m3)+ RRF 融合。
+/// `mode=auto`(默认)在有向量时走混合、没有时静默落到 BM25;响应里的 `mode`
+/// 字段永远说的是这一次**实际**用了哪一路。
+pub async fn search_cards(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> R<Response> {
+    let query = q_get(&q, &["q", "query"]);
+    if query.trim().is_empty() {
+        return Err(AppError::new(422, "missing q: /api/search?q=学习率审计&k=10"));
+    }
+    let opts = parse_search_opts(&q, query.trim(), None)?;
+    let snap = state.store.snapshot();
+    let idx = state.search.index(&snap, &state.store.cards_dir);
+    state.search.kick_vectors(snap.clone(), idx.clone());
+    if opts.mode == "semantic" && !state.search.semantic_available(&idx) {
+        return Err(AppError::new(
+            503,
+            "semantic index not ready (ollama 在跑吗?模型拉了吗? 见 /api/search/status)",
+        ));
+    }
+    let out = crate::search::search(&state.search, &idx, &opts, None).await;
+    let hits: Vec<Json> = out.hits.iter().map(|h| hit_json(&idx, h, opts.q)).collect();
+    let status = state.search.status(&idx);
+    let mut body = json!({
+        "query": opts.q,
+        "mode": out.mode,
+        "k": opts.k,
+        "count": hits.len(),
+        "cards": idx.docs.len(),
+        "took_ms": (out.took_ms * 10.0).round() / 10.0,
+        "hits": hits,
+        "semantic": status["semantic"],
+        "bm25_build_ms": status["bm25"]["build_ms"],
+    });
+    if let Some(n) = out.note {
+        body["note"] = Json::String(n);
+    }
+    Ok(with_status(StatusCode::OK, body))
+}
+
+/// `GET /api/search/status` —— 索引状态(前端文档页/排查用)。
+pub async fn search_status(State(state): State<Arc<AppState>>) -> R<AxJson<Json>> {
+    let snap = state.store.snapshot();
+    let idx = state.search.index(&snap, &state.store.cards_dir);
+    Ok(AxJson(state.search.status(&idx)))
+}
+
+/// `GET /api/issues/{id}/similar?k=8` —— 找相关卡(查旧定案的主要入口)。
+///
+/// 语义侧优先用这张卡自己的 chunk 向量(取平均后归一化)当查询,省一次 embedding;
+/// 还没有向量时退回"标题+正文当查询"的词法路,并用 embedding 算一次查询向量。
+pub async fn similar_issues(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Query(q): Query<HashMap<String, String>>,
+) -> R<Response> {
+    let card = get_card(&state, id)?;
+    let snap = state.store.snapshot();
+    let idx = state.search.index(&snap, &state.store.cards_dir);
+    state.search.kick_vectors(snap.clone(), idx.clone());
+    // 卡片号查不到 = 文件不在,get_card 已经 404 了
+    let title = card.meta.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let mut text = format!("{title}\n{}", card.body);
+    text.truncate(text.char_indices().nth(6000).map(|(i, _)| i).unwrap_or(text.len()).min(text.len()));
+    let mut opts = parse_search_opts(&q, text.trim(), Some(id))?;
+    opts.q = &text;
+    if q_get(&q, &["k", "limit"]).is_empty() {
+        opts.k = 8;
+    }
+    if opts.mode == "semantic" && !state.search.semantic_available(&idx) {
+        return Err(AppError::new(503, "semantic index not ready"));
+    }
+    let qv = idx
+        .doc_index(id)
+        .and_then(|di| idx.doc_mean_vector(di));
+    let out = crate::search::search(&state.search, &idx, &opts, qv).await;
+    let hits: Vec<Json> = out.hits.iter().map(|h| hit_json(&idx, h, &title)).collect();
+    Ok(with_status(
+        StatusCode::OK,
+        json!({
+            "id": id,
+            "title": title,
+            "mode": out.mode,
+            "count": hits.len(),
+            "took_ms": (out.took_ms * 10.0).round() / 10.0,
+            "semantic": state.search.status(&idx)["semantic"],
+            "hits": hits,
+        }),
+    ))
 }

@@ -13,6 +13,9 @@
 - 前端(React, 5188)展示并编辑同一批文件,**双向同步**:
   编辑器里改文件 → 前端 5s 轮询可见;前端里改 → 立刻写回磁盘;
 - 完成条件由 API 强制:标 `done` 前必须有 commit 回链,实验卡还必须有 `verdict`。
+- 卡片多了要能找回来: `GET /api/search` 是 **BM25 + 向量(bge-m3)混合检索**,
+  `/api/issues/{id}/similar` 找相关卡;语义侧没起时自动退回词法,不阻塞使用。
+  前端「检索」页(⌘/Ctrl+K),端点见 `PROTOCOL.md` 第 3 节「检索」。
 
 完整协议(卡片字段、端点表、agent 工作流、规则)见 [`PROTOCOL.md`](PROTOCOL.md)。
 
