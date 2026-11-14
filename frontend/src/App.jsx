@@ -1985,6 +1985,8 @@ function DocsView({ notify }) {
           {[
             ['python3 $S new "一句话问题"', '一句话成卡'],
             ['python3 $S next', '该做哪张(人类问题优先)'],
+            ['python3 $S search "关键词" --status done', '开工前先搜旧卡与定案(BM25+向量)'],
+            ['python3 $S similar 524', '与 #524 讲同一件事的卡'],
             ['python3 $S claim 123', '认领(status=doing)'],
             ['python3 $S patch 123 priority=P0', '改字段'],
             ['python3 $S link 123 $(git rev-parse HEAD)', '回链 commit'],
