@@ -781,9 +781,21 @@ export default function ReviewWorkspace({ initialFilter = null, onJumpCard = nul
     return () => window.removeEventListener('beforeunload', onUnload)
   }, [editing?.dirty])
 
-  // Esc 关闭抽屉(编辑器打开时让编辑器自己处理)
+  // Esc 逐层关闭：编辑器/评论框优先，其次详情抽屉。避免残留遮罩拦截后续点击。
   useEffect(() => {
-    if (drawerId == null || editing) return undefined
+    if (!editing && !composer && !copyFallback) return undefined
+    const onKey = (e) => {
+      if (e.key !== 'Escape' || saving) return
+      if (editing) setEditing(null)
+      else if (composer) setComposer(null)
+      else if (copyFallback) setCopyFallback(null)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [editing, composer, copyFallback, saving])
+
+  useEffect(() => {
+    if (drawerId == null || editing || composer) return undefined
     const onKey = (e) => { if (e.key === 'Escape') setDrawerId(null) }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -984,6 +996,7 @@ export default function ReviewWorkspace({ initialFilter = null, onJumpCard = nul
           : parent
             ? '回复讨论'
             : card || item ? '围绕审稿意见讨论' : '新建讨论'
+    setDrawerId(null) // 编辑器是全屏焦点，先撤掉详情抽屉，离开后不会留下拦截点击的遮罩
     setEditing({
       key: message
         ? `edit:${message.id}`
@@ -1136,6 +1149,7 @@ export default function ReviewWorkspace({ initialFilter = null, onJumpCard = nul
 
   // 从建议分组创建一条主题级回复卡(review.kind=response, 卡片即事实源)
   const openComposerNew = useCallback((sug) => {
+    setDrawerId(null)
     const refs = (sug.covers || []).map((k) => {
       const it = items.find((i) => i.key === k)
       return `${shortRef(k)} ${truncate(it?.zh || '', 40)}`
@@ -1160,6 +1174,7 @@ export default function ReviewWorkspace({ initialFilter = null, onJumpCard = nul
 
   // 编辑已落卡回复的某条评论(默认主评论), 保留 readers/title/signatures
   const openComposerEdit = useCallback((card, message = null) => {
+    setDrawerId(null)
     const msg = message || primaryMsg(card)
     if (!msg) { openComposerNew({ id: card.review?.plan_id || `${cardReviewer(card)}|custom`, title: card.review?.title, covers: card.review?.covers || [], reviewer: cardReviewer(card), scope: card.review?.scope || 'reviewer', note: '' }); return }
     setComposerError('')
@@ -1503,7 +1518,7 @@ export default function ReviewWorkspace({ initialFilter = null, onJumpCard = nul
       {editing && (
         <div
           className="rv-overlay"
-          onMouseDown={(e) => { if (e.target === e.currentTarget && !saving) setEditing(null) }}
+          onPointerDown={(e) => { if (e.target === e.currentTarget && !saving) setEditing(null) }}
         >
           <EditorForm
             key={editing.key}
@@ -1521,7 +1536,7 @@ export default function ReviewWorkspace({ initialFilter = null, onJumpCard = nul
       {composer && (
         <div
           className="rv-overlay"
-          onMouseDown={(e) => { if (e.target === e.currentTarget && !saving) setComposer(null) }}
+          onPointerDown={(e) => { if (e.target === e.currentTarget && !saving) setComposer(null) }}
         >
           <CommentComposer
             key={composer.mode === 'edit' ? `edit:${composer.message_id}` : `new:${composer.planId}`}
@@ -1538,7 +1553,7 @@ export default function ReviewWorkspace({ initialFilter = null, onJumpCard = nul
       {copyFallback && (
         <div
           className="rv-overlay"
-          onMouseDown={(e) => { if (e.target === e.currentTarget) setCopyFallback(null) }}
+          onPointerDown={(e) => { if (e.target === e.currentTarget) setCopyFallback(null) }}
         >
           <div className="rv-dialog" role="dialog" aria-modal="true" aria-label={`复制${copyFallback.label}`}>
             <div className="rv-dialog-head">
