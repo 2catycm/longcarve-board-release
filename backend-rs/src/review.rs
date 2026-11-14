@@ -85,7 +85,11 @@ pub async fn comment(State(state): State<Arc<AppState>>, Json(body): Json<Value>
         if !review.is_object() || review["key"].as_str().unwrap_or("").is_empty() { return Err(err("review.key is required")); }
         if message["parent_id"].as_str().filter(|s| !s.is_empty()).is_some() { return Err(err("new discussion cannot have an external parent")); }
         if review["id"].is_null() { review["id"] = uuid::Uuid::new_v4().to_string().into(); }
-        let title = format!("Review 讨论 · {}",review["key"].as_str().unwrap_or("GLOBAL"));
+        let title = if review["kind"].as_str() == Some("response") {
+            format!("Rebuttal 回复 · {}",review["title"].as_str().unwrap_or("未命名"))
+        } else {
+            format!("Review 讨论 · {}",review["key"].as_str().unwrap_or("GLOBAL"))
+        };
         let meta = json!({"title":title,"status":"doing","priority":"P1","origin":"human_l2","source":"Review 工作台","review":review,"review_messages":[message]});
         state.store.create_card(serde_yaml::to_value(meta).unwrap().as_mapping().unwrap().clone(),
             "本卡是 Review 讨论的唯一存储。review 为原批注，review_messages 为对话；页面与 AI 通过 /api/review 读写同一文件。",Some(GROUP))
@@ -103,12 +107,32 @@ pub async fn patch(State(state): State<Arc<AppState>>, Path(id): Path<String>, J
         let message = messages.iter_mut().find(|m| m["id"] == id).ok_or_else(||AppError::new(404,"comment not found"))?;
         let patch = body["patch"].as_object().ok_or_else(||err("patch required"))?;
         for (key,value) in patch {
-            if !["text","state","submitted"].contains(&key.as_str()) { return Err(err("only text, state and submitted can be edited")); }
+            if !["text","state","submitted","title","readers","signatures"].contains(&key.as_str()) { return Err(err("only text, state, submitted, title, readers, signatures can be edited")); }
             message[key] = value.clone();
         }
         *message = normalize(message.clone())?;
         message["updated"] = now_iso().into();
         persist(card,messages.into())
+    })?;
+    Ok(Json(view(&card,&state)))
+}
+/// 编辑卡片 frontmatter 的 review 组织字段(回复卡的标题/覆盖的 Q-W/排序/范围)。
+/// 与消息编辑一样带 revision 乐观锁;只允许白名单字段,避免误改原始批注。
+pub async fn patch_card(State(state): State<Arc<AppState>>, Path(id): Path<i64>, Json(body): Json<Value>) -> Result<Json<Value>> {
+    let expected = body["revision"].as_str().ok_or_else(||err("revision required"))?.to_owned();
+    let card = state.store.update_review(id, |card| {
+        if revision(card) != expected { return Err(AppError::new(409,"card changed; reload before editing")); }
+        let mut review = field(card,"review");
+        if !review.is_object() { return Err(err("not a review card")); }
+        let patch = body["patch"].as_object().ok_or_else(||err("patch required"))?;
+        for (key,value) in patch {
+            if !["title","covers","order","scope","plan_id","kind"].contains(&key.as_str()) {
+                return Err(err("only title, covers, order, scope, plan_id, kind can be edited"));
+            }
+            review[key] = value.clone();
+        }
+        set(card,"review",&review)?;
+        persist(card,field(card,"review_messages"))
     })?;
     Ok(Json(view(&card,&state)))
 }

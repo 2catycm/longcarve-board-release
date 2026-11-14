@@ -47,6 +47,9 @@ export const fetchReviewMeta = () => call('GET', '/api/review/meta')
 export const fetchReviewWorkspace = () => call('GET', '/api/review/workspace')
 // POST /api/review/comments —— 在已有卡上追加消息,或带 review 结构新建讨论卡
 export const addReviewComment = (body) => call('POST', '/api/review/comments', body)
-// PATCH /api/review/comments/{id} —— 改某条消息的 text/state/submitted(带 revision 防冲突)
+// PATCH /api/review/comments/{id} —— 改某条消息的 text/state/submitted/title/readers/signatures(带 revision 防冲突)
 export const patchReviewComment = (id, body) =>
   call('PATCH', `/api/review/comments/${encodeURIComponent(id)}`, body)
+// PATCH /api/review/cards/{id} —— 改卡片 review 组织字段 title/covers/order/scope/plan_id/kind(带 revision)
+export const patchReviewCard = (id, body) =>
+  call('PATCH', `/api/review/cards/${encodeURIComponent(id)}`, body)

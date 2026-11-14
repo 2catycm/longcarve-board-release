@@ -2559,7 +2559,10 @@ export default function App() {
 
       {view === 'docs' && <DocsView notify={notify} />}
 
-      {view === 'review' && <ReviewWorkspace initialFilter={reviewFilter} />}
+      {view === 'review' && (
+        <ReviewWorkspace initialFilter={reviewFilter}
+          onJumpCard={(id) => { setView('board'); setOpenId(id) }} />
+      )}
 
       {view === 'board' && (
         <>
