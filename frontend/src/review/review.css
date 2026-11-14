@@ -796,3 +796,48 @@
   .rv-mirror-field, .rv-mirror-ratings, .rv-mirror-comments { padding: 15px 13px; }
   .rv-dual-cell { padding: 12px; }
 }
+
+/* ============================================================
+   Q↔W 二分图: 回复粒度的依据
+   行 = Weakness, 列 = Question, 点 = "这条 Q 在追问这条 W"。
+   同一连通分量(同一颜色)的点只写一条 comment。
+   ============================================================ */
+.rv-bigraph-panel { margin-bottom: 0; }
+.rv-bigraph-body { display: flex; flex-direction: column; gap: 16px; padding: 14px 20px 18px; }
+.rv-bigraph-head { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin-bottom: 9px; font-size: 12px; }
+.rv-bigraph-head strong { font-size: 13px; }
+.rv-bigraph-grid { display: grid; align-items: stretch; gap: 2px; }
+.rv-bigraph-corner { border-bottom: 1px solid var(--rv-line); }
+.rv-bigraph-qhead {
+  display: flex; align-items: flex-end; justify-content: center;
+  padding: 0 2px 6px; border-bottom: 1px solid var(--rv-line);
+}
+.rv-bigraph-whead {
+  display: flex; align-items: center; justify-content: flex-end;
+  padding: 4px 6px 4px 0; border-right: 1px solid var(--rv-line);
+}
+.rv-bigraph-cell {
+  display: grid; place-items: center; min-height: 26px;
+  font-size: 13px; line-height: 1; color: var(--rv-edge, var(--rv-accent));
+  border-radius: 4px; background: transparent;
+}
+.rv-bigraph-cell.rv-on { background: color-mix(in srgb, var(--rv-edge, var(--rv-accent)) 13%, transparent); }
+.rv-bigraph-cell.rv-same { font-weight: 700; }
+.rv-bigraph-cell:not(.rv-on) { color: transparent; }
+@media (max-width: 760px) {
+  .rv-bigraph-body { padding: 12px; overflow-x: auto; }
+  .rv-bigraph-grid { min-width: 420px; }
+}
+
+/* comment 卡内的 Q↔W 对应关系条 */
+.rv-pairmap {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  padding: 7px 10px; margin-bottom: 10px;
+  border: 1px dashed var(--rv-line); border-radius: 7px; background: var(--rv-surface-alt);
+}
+.rv-pairmap-label {
+  font-size: 9px; font-weight: 700; letter-spacing: .5px; text-transform: uppercase;
+  color: var(--rv-muted); margin-right: 2px;
+}
+.rv-pair { display: inline-flex; align-items: center; gap: 3px; }
+.rv-pair-arrow { font-size: 10px; color: var(--rv-muted); }

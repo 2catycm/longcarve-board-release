@@ -52,7 +52,7 @@ const STAGE_ORDER = ['todo', 'active', 'final', 'submitted']
 const VIEWS = [
   ['mirror', '原文镜像', 'OpenReview 原始顺序与中心双语对照'],
   ['overview', '总览', '审稿人 × 主题级 comment 回复矩阵'],
-  ['plan', '回复', '12 条主题级 comment 与 W/Q 覆盖映射'],
+  ['plan', '回复', '按 Q↔W 对应关系合并出的 comment 与覆盖映射'],
   ['focus', '聚焦', '只处理需要发布的 comment'],
   ['list', 'Q/W 索引', '原始意见证据与编号索引（非待办）'],
 ]
@@ -450,7 +450,9 @@ function OverviewView({ reviewers, topics, entries, reviewer, onPickReviewer, on
       <div className="rv-panel rv-matrix-panel">
         <div className="rv-panel-head">
           主题 × 审稿人 回复矩阵
-          <span className="rv-panel-hint">每个单元格都是要发布的主题级 comment，不是原始 Q/W 数量</span>
+          <span className="rv-panel-hint">
+            每个单元格都是要发布的 comment，不是原始 Q/W 数量；一条 comment 可跨多个主题，故各行列合计会重复计数
+          </span>
         </div>
         <div className="rv-matrix-wrap">
           <table className="rv-matrix">
@@ -713,6 +715,8 @@ export default function ReviewWorkspace({ initialFilter = null, onJumpCard = nul
   const reviewers = meta?.reviewers || []
   const topics = meta?.topics || []
   const items = meta?.items || []
+  // Q↔W 边表: 由人工判读得出(一个 W 由哪几个 Q 追问), 决定 comment 的真实粒度
+  const links = meta?.links || []
 
   const deadline = useMemo(() => {
     const list = Array.isArray(tlQuery.data) ? tlQuery.data : []
@@ -823,7 +827,7 @@ export default function ReviewWorkspace({ initialFilter = null, onJumpCard = nul
 
   // 主目标按主题级 comment 统计，而不是把每条 Q/W 当成一个必须单独发布的议题。
   const planSuggestions = useMemo(
-    () => buildSuggestedPlan(reviewers, items, topics), [reviewers, items, topics],
+    () => buildSuggestedPlan(reviewers, items, topics, links), [reviewers, items, topics, links],
   )
   const responseCards = useMemo(() => cards.filter((c) => c.review?.kind === 'response'), [cards])
   const goalCounts = useMemo(() => {
@@ -833,7 +837,7 @@ export default function ReviewWorkspace({ initialFilter = null, onJumpCard = nul
   }, [responseCards, planSuggestions.length])
   const goalTotal = Math.max(planSuggestions.length, responseCards.length)
 
-  // 12 条 comment 是所有主视图的唯一工作单元；card 为空表示尚未创建回复卡。
+  // 合并出的 comment 是所有主视图的唯一工作单元；card 为空表示尚未创建回复卡。
   const planEntries = useMemo(() => {
     const entries = planSuggestions.map((sug) => {
       const card = responseCards.find((c) => c.review?.plan_id === sug.id) || null
@@ -1441,7 +1445,7 @@ export default function ReviewWorkspace({ initialFilter = null, onJumpCard = nul
             reviewer={reviewer} onPickReviewer={pickReviewer} onPickCell={pickCell} />
         )}
         {view === 'plan' && (
-          <ResponsePlan reviewers={reviewers} items={items} topics={topics} cards={cards}
+          <ResponsePlan reviewers={reviewers} items={items} topics={topics} cards={cards} links={links}
             suggestions={visiblePlanEntries.map((e) => e.sug)}
             onJump={jumpCard} onComposeNew={openComposerNew} onComposeEdit={openComposerEdit}
             onOpenThread={openCard} onMessageAction={planMessageAction} saving={savingIds.size > 0} />

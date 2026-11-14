@@ -1,12 +1,13 @@
-// 回复规划视图 —— 把 27 条原始 Q/W 归纳成"一条 comment 一个主题"的粒度(8h 初步回复可达)。
-// 大主题 = comment 粒度; 细分 question 在 comment 内回答并 @ 编号。原始 Q/W 编号保留并可跳转卡片。
+// 回复规划视图 —— 把原始 Q/W 按 Q↔W 二分图的连通分量归纳成 comment(8h 初步回复可达)。
+// comment 粒度 = 一个连通分量: 一个 W 带多个 Q(一次答完), 或多个 W 共用一个 Q(该 Q 只答一次)。
+// 原始 Q/W 编号保留并可跳转卡片。
 // 建议分组未持久化; 点"创建回复卡"才落成 review.kind=response 的卡片(卡片即事实源)。
 // 核心原则: 逐个 Question 明确回答(Answer), 逐个 Weakness 检查是否真正消除(Resolve), Answer ≠ Resolve。
 
-import { useMemo } from 'react'
+import { Fragment, useMemo } from 'react'
 import { renderMd } from '../md.js'
 import {
-  buildSuggestedPlan, shortRef, ratingInfo, subInfo, confidenceInfo,
+  buildSuggestedPlan, buildQWGraph, shortRef, ratingInfo, subInfo, confidenceInfo,
 } from './reviewPolicy.js'
 
 const messagesOf = (c) => (Array.isArray(c?.messages) ? c.messages : [])
@@ -52,6 +53,71 @@ function CoverRow({ k, items, keyToCard, onJump }) {
   )
 }
 
+// Q↔W 二分图的邻接矩阵: 行 = 该审稿人的 Weakness, 列 = 他的 Question。
+// 一个点 = "这条 Q 就是在追问这条 W"。同一行多点 = 一个 W 要答多个 Q；
+// 同一列多点 = 多个 W 共用一个 Q（只答一次，两处都引用）。这就是合并 comment 的依据。
+function BipartiteMatrix({ reviewers, items, links }) {
+  const graph = useMemo(() => buildQWGraph(reviewers, items, links), [reviewers, items, links])
+  const has = (a, b) => graph.edges.some((e) => e.w === a && e.q === b)
+  return (
+    <div className="rv-panel rv-bigraph-panel">
+      <div className="rv-panel-head">
+        Q ↔ W 对应关系（二分图邻接矩阵）
+        <span className="rv-panel-hint">
+          一行里的多个点 = 一个 Weakness 被多个 Question 追问；同列多个点 = 多个 Weakness 共用一个 Question。
+          同一连通分量只写一条 comment。
+        </span>
+      </div>
+      <div className="rv-bigraph-body">
+        {graph.groups.filter((g) => g.components.some((c) => c.weaknessKeys.length || c.questionKeys.length)).map((g) => {
+          const ws = g.components.flatMap((c) => c.weaknessKeys)
+          const qs = g.components.flatMap((c) => c.questionKeys)
+          const compOf = (k) => g.components.findIndex((c) => c.weaknessKeys.includes(k) || c.questionKeys.includes(k))
+          const colors = ['#a8402f', '#4568db', '#26836b', '#a87921', '#7a3d63', '#3b6478', '#5c6b32', '#8a4b2f']
+          return (
+            <div className="rv-bigraph" key={g.reviewer}>
+              <div className="rv-bigraph-head">
+                <span className="rv-avatar">{String(g.reviewer).slice(0, 2)}</span>
+                <strong>Reviewer {g.reviewer}</strong>
+                <span className="rv-muted">{g.components.length} 条 comment · {ws.length} W · {qs.length} Q</span>
+              </div>
+              <div className="rv-bigraph-grid" style={{ gridTemplateColumns: `56px repeat(${qs.length}, minmax(38px, 1fr))` }}>
+                <span className="rv-bigraph-corner" />
+                {qs.map((q) => (
+                  <span key={q} className="rv-bigraph-qhead" title={items.find((i) => i.key === q)?.zh}>
+                    <span className="rv-refbadge rv-ref-q">{shortRef(q)}</span>
+                  </span>
+                ))}
+                {ws.map((w) => (
+                  <Fragment key={w}>
+                    <span className="rv-bigraph-whead" title={items.find((i) => i.key === w)?.zh}>
+                      <span className="rv-refbadge rv-ref-w">{shortRef(w)}</span>
+                    </span>
+                    {qs.map((q) => {
+                      const on = has(w, q)
+                      const same = on && compOf(w) === compOf(q)
+                      return (
+                        <span key={`${w}|${q}`}
+                          className={`rv-bigraph-cell ${on ? 'rv-on' : ''} ${same ? 'rv-same' : ''}`}
+                          style={on ? { '--rv-edge': colors[compOf(w) % colors.length] } : undefined}
+                          title={on
+                            ? `${shortRef(w)} ← ${shortRef(q)}：同一条 comment（#${compOf(w) + 1}）内一次答完`
+                            : `${shortRef(w)} 与 ${shortRef(q)} 无直接对应`}>
+                          {on ? '●' : ''}
+                        </span>
+                      )
+                    })}
+                  </Fragment>
+                ))}
+              </div>
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
 function CommentCard({ sug, card, items, keyToCard, onJump, onComposeNew, onComposeEdit, onOpenThread, onMessageAction, saving }) {
   const materialized = !!card
   const stage = materialized ? respStage(card) : 'todo'
@@ -70,6 +136,17 @@ function CommentCard({ sug, card, items, keyToCard, onJump, onComposeNew, onComp
           : <span className="rv-pill">Reviewer {sug.reviewer}</span>}
         {materialized && <CardJump cardId={card.card_id} onJump={onJump} label="回复卡" />}
       </div>
+
+      {sug.links?.length > 0 && (
+        <div className="rv-pairmap" aria-label="该 comment 内的 Q 与 W 对应关系">
+          <span className="rv-pairmap-label">对应关系</span>
+          {sug.links.map((e) => (
+            <span key={`${e.w}|${e.q}`} className="rv-pair" title={e.why || ''}>
+              <RefBadge k={e.w} /><span className="rv-pair-arrow" aria-hidden="true">←</span><RefBadge k={e.q} />
+            </span>
+          ))}
+        </div>
+      )}
 
       {(sug.weaknessKeys.length > 0 || sug.questionKeys.length > 0) && (
         <div className="rv-cover-map">
@@ -128,10 +205,12 @@ function CommentCard({ sug, card, items, keyToCard, onJump, onComposeNew, onComp
 }
 
 export default function ResponsePlan({
-  reviewers, items, topics, cards, suggestions = null,
+  reviewers, items, topics, cards, links = [], suggestions = null,
   onJump, onComposeNew, onComposeEdit, onOpenThread, onMessageAction, saving,
 }) {
-  const computedSuggestions = useMemo(() => buildSuggestedPlan(reviewers, items, topics), [reviewers, items, topics])
+  const computedSuggestions = useMemo(
+    () => buildSuggestedPlan(reviewers, items, topics, links), [reviewers, items, topics, links],
+  )
   const suggested = suggestions || computedSuggestions
   const responseCards = useMemo(() => cards.filter((c) => c.review?.kind === 'response'), [cards])
   const byPlan = useMemo(() => {
@@ -146,6 +225,8 @@ export default function ResponsePlan({
   }, [cards])
 
   const general = suggested.filter((s) => s.scope === 'general')
+  const savedCount = Math.max(0, items.filter((i) => i.field === 'questions_for_authors' || i.field === 'critical_weaknesses').length
+    - suggested.filter((s) => s.scope !== 'general').length)
   const createdCount = responseCards.length
   const postedCount = responseCards.filter((c) => respStage(c) === 'submitted').length
   const avgRating = reviewers.length
@@ -156,10 +237,11 @@ export default function ResponsePlan({
     <div className="rv-plan">
       <div className="rv-plan-intro">
         <div className="rv-plan-intro-main">
-          <h2>回复规划 · 一条 Comment 一个主题</h2>
+          <h2>回复规划 · 一条 Comment 一个 Q↔W 连通分量</h2>
           <p>
             原始 {items.length} 条 Q/W 不必逐条单独回复——那样会发出几十条评论、涣散审稿人注意力，8 小时内也做不完。
-            这里把它们归纳成 <b>{suggested.length}</b> 条主题级 comment：大主题作为 comment 粒度，细分 question 在评论内回答并 @ 编号。
+            这里按 Q↔W 对应关系把它们归成 <b>{suggested.length}</b> 条 comment：一个 Weakness 被多个 Question 追问时一条答完，
+            多个 Weakness 共用一个 Question 时该 Question 只答一次、两处 W 都引用它。
           </p>
           <p className="rv-plan-principle">
             <b>Answer ≠ Resolve：</b>逐个 Question 明确回答，再逐个 Critical Weakness 检查是否真正消除，最后从 AC 视角判断拒稿理由是否仍成立。
@@ -169,8 +251,13 @@ export default function ResponsePlan({
           <div className="rv-plan-stat"><small>当前均分</small><strong>{avgRating.toFixed(1)}<span>/4</span></strong><em>{ratingInfo(Math.round(avgRating)).zh}</em></div>
           <div className="rv-plan-stat"><small>已建回复卡</small><strong>{createdCount}<span>/{suggested.length}</span></strong></div>
           <div className="rv-plan-stat"><small>已粘贴</small><strong>{postedCount}</strong></div>
+          <div className="rv-plan-stat" title="若按一问一条回复，条数会变成这个数">
+            <small>合并省下的评论</small><strong>{savedCount}</strong>
+          </div>
         </div>
       </div>
+
+      <BipartiteMatrix reviewers={reviewers} items={items} links={links} />
 
       {general.length > 0 && (
         <section className="rv-plan-section">
