@@ -24,15 +24,56 @@ function CardLink({ card, onJump, label = '原卡' }) {
   )
 }
 
+// 双语分栏拖拽手柄: 比例 20%–80%，支持 Pointer 与键盘方向键。
+function DualResizer({ split, onChange }) {
+  const drag = useRef(null)
+  const update = (clientX) => {
+    if (!drag.current) return
+    const { left, width } = drag.current
+    const next = ((clientX - left) / width) * 100
+    onChange(Math.min(80, Math.max(20, next)))
+  }
+  return (
+    <div
+      className="rv-dual-resizer"
+      role="separator"
+      aria-label="拖动调整英文与中文分栏宽度"
+      aria-orientation="vertical"
+      aria-valuenow={Math.round(split)}
+      aria-valuemin={20}
+      aria-valuemax={80}
+      tabIndex={0}
+      title="左右拖动调整英中文宽度；也可使用方向键"
+      onPointerDown={(e) => {
+        e.preventDefault()
+        const rect = e.currentTarget.parentElement.getBoundingClientRect()
+        drag.current = { left: rect.left, width: rect.width }
+        e.currentTarget.setPointerCapture(e.pointerId)
+      }}
+      onPointerMove={(e) => update(e.clientX)}
+      onPointerUp={(e) => { drag.current = null; e.currentTarget.releasePointerCapture(e.pointerId) }}
+      onPointerCancel={() => { drag.current = null }}
+      onKeyDown={(e) => {
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          e.preventDefault()
+          const delta = e.key === 'ArrowLeft' ? -5 : 5
+          onChange(Math.min(80, Math.max(20, split + delta)))
+        }
+      }}
+    ><span aria-hidden="true" /></div>
+  )
+}
+
 // 双语文本块: 原文永远完整保留; 译文缺失时自动补, 也可对已有译文手动重译。
-function DualText({ unit, translation, pending, error, onRetranslate }) {
+function DualText({ unit, translation, pending, error, onRetranslate, split, onSplitChange }) {
   const zh = translation?.source === unit.en ? translation.zh : unit.zh
   return (
-    <div className="rv-dual">
+    <div className="rv-dual" style={{ '--rv-split-left': `${split}fr`, '--rv-split-right': `${100 - split}fr` }}>
       <div className="rv-dual-cell rv-dual-original">
         <div className="rv-dual-lang">EN · 原文</div>
         <div className="rv-markdown" dangerouslySetInnerHTML={{ __html: renderMd(unit.en) }} />
       </div>
+      <DualResizer split={split} onChange={onSplitChange} />
       <div className="rv-dual-cell rv-dual-translation">
         <div className="rv-dual-lang">
           中文 · 对齐
@@ -134,6 +175,13 @@ function RatingPanel({ reviewer }) {
 export default function ReviewMirror({
   reviewers, items, cards, reviewer = 'all', onLocate, onWriteComment, onReplyItem, onPasteReviewer, onJump,
 }) {
+  const [split, setSplit] = useState(() => {
+    const saved = Number(localStorage.getItem('board.reviewSplit'))
+    return Number.isFinite(saved) && saved >= 20 && saved <= 80 ? saved : 50
+  })
+  useEffect(() => {
+    try { localStorage.setItem('board.reviewSplit', String(split)) } catch { /* 隐私模式忽略 */ }
+  }, [split])
   const visibleReviewers = useMemo(
     () => reviewers.filter((r) => reviewer === 'all' || r.id === reviewer),
     [reviewers, reviewer],
@@ -153,6 +201,8 @@ export default function ReviewMirror({
     pending: pending.has(unit.key),
     error: errors[unit.key],
     onRetranslate: () => retranslate(unit),
+    split,
+    onSplitChange: setSplit,
   })
 
   return (

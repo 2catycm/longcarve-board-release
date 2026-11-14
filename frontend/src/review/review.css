@@ -735,8 +735,19 @@
 .rv-locate-link { border: none; background: transparent; color: var(--rv-accent); font-size: 10px; padding: 3px 5px; }
 .rv-locate-link:hover { background: var(--rv-accent-soft); }
 
-/* 中心双语: 两栏等宽、逐段对齐，手机自动转单栏且原文始终在前。 */
-.rv-dual { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border: 1px solid var(--rv-line); border-radius: 8px; overflow: hidden; }
+/* 中心双语: 分隔条可自由调整两栏比例，手机自动转单栏且原文始终在前。 */
+.rv-dual {
+  display: grid;
+  grid-template-columns: minmax(0, var(--rv-split-left, 1fr)) 10px minmax(0, var(--rv-split-right, 1fr));
+  border: 1px solid var(--rv-line); border-radius: 8px; overflow: hidden;
+}
+.rv-dual-resizer {
+  display: grid; place-items: center; cursor: col-resize; user-select: none; touch-action: none;
+  background: var(--rv-surface-alt); border-left: 1px solid var(--rv-line);
+}
+.rv-dual-resizer span { width: 2px; height: 30px; border-left: 2px dotted var(--rv-muted); }
+.rv-dual-resizer:hover, .rv-dual-resizer:focus-visible { background: var(--rv-accent-soft); outline: none; }
+.rv-dual-resizer:hover span, .rv-dual-resizer:focus-visible span { border-left-color: var(--rv-accent); }
 .rv-dual-cell { min-width: 0; padding: 14px 16px; }
 .rv-dual-original { background: var(--rv-surface); }
 .rv-dual-translation { background: var(--rv-surface-code); border-left: 1px solid var(--rv-line); }
@@ -779,6 +790,7 @@
 }
 @media (max-width: 760px) {
   .rv-dual { grid-template-columns: minmax(0, 1fr); }
+  .rv-dual-resizer { display: none; }
   .rv-dual-translation { border-left: none; border-top: 1px solid var(--rv-line); }
   .rv-review-post-head .rv-primary { margin-left: 0; width: 100%; }
   .rv-mirror-field, .rv-mirror-ratings, .rv-mirror-comments { padding: 15px 13px; }
