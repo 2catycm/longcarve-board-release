@@ -22,26 +22,32 @@ const STAGE_LABEL = { todo: '未起草', active: '草稿中', final: '定稿待�
 const STAGE_CLS = { todo: 'rv-st-todo', active: 'rv-st-active', final: 'rv-st-final', submitted: 'rv-st-done' }
 const primaryMsg = (card) => messagesOf(card).find((m) => m.role !== 'reviewer') || messagesOf(card)[0] || null
 
-function CardJump({ cardId, onJump, label }) {
+function CardJump({ cardId, onJump, label = '卡' }) {
   if (cardId == null) return null
   return (
-    <button type="button" className="rv-cardjump" title={`在 Board 中打开卡片 #${cardId}`}
+    <button type="button" className="rv-cardjump" title={`在 Board 中打开卡片 #${cardId}（存储定位，不是审稿问题编号）`}
       onClick={(e) => { e.stopPropagation(); onJump(cardId) }}>
-      #{cardId}{label ? ` ${label}` : ''} ↗
+      {label} #{cardId} ↗
     </button>
   )
 }
 
-// 一条原始 Q/W 的覆盖行: 编号 + 中文摘要 + 卡片跳转
+// W/Q 是审稿人的问题顺序编号，是内容与回复的主引用；与存储卡片编号严格分开。
+function RefBadge({ k }) {
+  const isW = String(k).includes('critical_weaknesses')
+  return <span className={`rv-refbadge ${isW ? 'rv-ref-w' : 'rv-ref-q'}`} title={k}>{shortRef(k)}</span>
+}
+
+// 一条原始 Q/W 的覆盖行: 醒目的审稿编号 + 中文摘要 + 弱化的存储卡片链接
 function CoverRow({ k, items, keyToCard, onJump }) {
   const item = items.find((i) => i.key === k)
   const card = keyToCard.get(k)
   const isW = String(k).includes('critical_weaknesses')
   return (
     <div className={`rv-cover-row ${isW ? 'rv-cover-w' : 'rv-cover-q'}`}>
-      <span className={`rv-refbadge ${isW ? 'rv-ref-w' : 'rv-ref-q'}`}>{shortRef(k)}</span>
+      <RefBadge k={k} />
       <span className="rv-cover-text" title={item?.zh || ''}>{truncate(item?.zh || k, 70)}</span>
-      <CardJump cardId={card?.card_id} onJump={onJump} />
+      <CardJump cardId={card?.card_id} onJump={onJump} label="原卡" />
     </div>
   )
 }
@@ -55,6 +61,9 @@ function CommentCard({ sug, card, items, keyToCard, onJump, onComposeNew, onComp
     <section className={`rv-comment-card ${materialized ? 'rv-comment-live' : ''} ${STAGE_CLS[stage]}`}>
       <div className="rv-comment-head">
         <span className={`rv-pill rv-stage ${STAGE_CLS[stage]}`}>{materialized ? STAGE_LABEL[stage] : '建议'}</span>
+        <span className="rv-comment-refs" aria-label="本条评论覆盖的审稿问题编号">
+          {sug.covers.map((k) => <RefBadge key={k} k={k} />)}
+        </span>
         <h3>{sug.title}</h3>
         {sug.scope === 'general'
           ? <span className="rv-pill rv-blue">所有审稿人</span>

@@ -599,13 +599,14 @@
 .rv-rating-badge.rv-tone-final { background: var(--rv-accent-soft); }
 .rv-rating-badge.rv-tone-done { background: var(--rv-green-soft); }
 
-/* ---- 卡片编号跳转 ---- */
+/* ---- 存储卡片编号: 仅作定位，弱化以免与审稿 W/Q 编号混淆 ---- */
 .rv-cardjump {
-  font-family: var(--rv-mono); font-size: 10px; padding: 2px 7px; border-radius: 5px;
-  border: 1px solid var(--rv-line); background: var(--rv-surface); color: var(--rv-accent);
+  font-family: var(--rv-mono); font-size: 10px; font-weight: 400;
+  padding: 2px 5px; border-radius: 4px;
+  border: 1px solid transparent; background: transparent; color: var(--rv-muted);
   white-space: nowrap; flex-shrink: 0;
 }
-.rv-cardjump:hover { background: var(--rv-accent-soft); border-color: var(--rv-accent-line); }
+.rv-cardjump:hover { background: var(--rv-surface-alt); border-color: var(--rv-line); color: var(--rv-accent); }
 
 /* ---- OpenReview 评论编辑器 ---- */
 .rv-composer { width: min(720px, 96vw); }
@@ -661,9 +662,21 @@
 .rv-cover-group-label { font-size: 10px; font-weight: 700; letter-spacing: .5px; color: var(--rv-muted); text-transform: uppercase; margin-bottom: 6px; }
 .rv-cover-row { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-top: 1px solid var(--rv-line-soft); }
 .rv-cover-row:first-of-type { border-top: none; }
-.rv-refbadge { font-family: var(--rv-mono); font-size: 10px; font-weight: 700; padding: 1px 7px; border-radius: 4px; flex-shrink: 0; }
-.rv-ref-w { background: var(--rv-red-soft); color: var(--rv-red); }
-.rv-ref-q { background: var(--rv-accent-soft); color: var(--rv-accent); }
+/* W/Q 是审稿问题的主编号，优先级高于存储卡号。 */
+.rv-refbadge {
+  font-family: var(--rv-mono); font-size: 12px; font-weight: 800; line-height: 1.25;
+  letter-spacing: .02em; padding: 3px 8px; border-radius: 5px; flex-shrink: 0;
+  border: 1px solid transparent;
+}
+.rv-ref-w { background: var(--rv-red-soft); color: var(--rv-red); border-color: color-mix(in srgb, var(--rv-red) 30%, transparent); }
+.rv-ref-q { background: var(--rv-accent-soft); color: var(--rv-accent); border-color: color-mix(in srgb, var(--rv-accent) 30%, transparent); }
+.rv-comment-refs, .rv-row-refs { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.rv-comment-refs { max-width: 230px; }
+.rv-row-refs { max-width: 190px; }
+@media (max-width: 760px) {
+  .rv-refbadge { font-size: 11px; padding: 2px 6px; }
+  .rv-comment-refs, .rv-row-refs { max-width: 100%; }
+}
 .rv-cover-text { flex: 1; min-width: 0; font-size: 11px; color: var(--rv-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rv-comment-note { font-size: 11px; color: var(--rv-muted); font-style: italic; margin: 8px 0; }
 .rv-comment-draft { border-top: 1px dashed var(--rv-line); margin-top: 10px; padding-top: 12px; }

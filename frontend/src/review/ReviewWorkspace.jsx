@@ -380,6 +380,11 @@ function IssueRow({ entry, topics, items, onOpen, onJump }) {
       aria-label={`${STAGE[stage].label} · Reviewer ${rvw} · ${truncate(title, 60)}`}>
       <span className="rv-row-dot" style={{ background: topic?.color || 'var(--rv-muted)' }} aria-hidden="true" />
       <span className="rv-row-rvw" title={`Reviewer ${rvw}`}>{String(rvw).slice(0, 2)}</span>
+      {/critical_weaknesses|questions_for_authors/.test(key || '') && (
+        <span className={`rv-refbadge ${String(key).includes('critical_weaknesses') ? 'rv-ref-w' : 'rv-ref-q'}`} title={key}>
+          {shortRef(key)}
+        </span>
+      )}
       <span className="rv-row-main">
         <span className="rv-row-title">{truncate(title, 90)}</span>
         <span className="rv-row-meta">
@@ -391,7 +396,7 @@ function IssueRow({ entry, topics, items, onOpen, onJump }) {
       <StagePill stage={stage} />
       {isCard && (
         <button type="button" className="rv-cardjump" title={`在 Board 中打开卡片 #${card.card_id}`}
-          onClick={(e) => { e.stopPropagation(); onJump?.(card.card_id) }}>#{card.card_id} ↗</button>
+          onClick={(e) => { e.stopPropagation(); onJump?.(card.card_id) }}>卡 #{card.card_id} ↗</button>
       )}
       <span className="rv-row-go" aria-hidden="true">→</span>
     </div>
@@ -516,6 +521,11 @@ function PlanFocusRow({ entry, onOpen, onJump }) {
     <div className={`rv-row ${STAGE[entry.stage].cls}`} onClick={onOpen} role="button" tabIndex={0}
       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpen() } }}>
       <span className="rv-row-rvw">{sug.scope === 'general' ? 'All' : String(sug.reviewer).slice(0, 2)}</span>
+      <span className="rv-row-refs" aria-label="覆盖的审稿问题编号">
+        {sug.covers.map((k) => (
+          <span key={k} className={`rv-refbadge ${k.includes('critical_weaknesses') ? 'rv-ref-w' : 'rv-ref-q'}`} title={k}>{shortRef(k)}</span>
+        ))}
+      </span>
       <span className="rv-row-main">
         <span className="rv-row-title">{sug.title}</span>
         <span className="rv-row-meta">{reviewer} · {refs}</span>
@@ -523,7 +533,7 @@ function PlanFocusRow({ entry, onOpen, onJump }) {
       <StagePill stage={entry.stage} />
       {card && (
         <button type="button" className="rv-cardjump" title={`在 Board 中打开回复卡 #${card.card_id}`}
-          onClick={(e) => { e.stopPropagation(); onJump?.(card.card_id) }}>#{card.card_id} ↗</button>
+          onClick={(e) => { e.stopPropagation(); onJump?.(card.card_id) }}>回复卡 #{card.card_id} ↗</button>
       )}
       <span className="rv-row-go">{card ? '编辑' : '创建'} →</span>
     </div>
@@ -1399,12 +1409,18 @@ export default function ReviewWorkspace({ initialFilter = null, onJumpCard = nul
               <button type="button" className="rv-drawer-nav" disabled={drawerIdx < 0 || drawerIdx >= drawerSequence.length - 1}
                 onClick={() => setDrawerId(drawerSequence[drawerIdx + 1].card_id)} aria-label="下一条议题">→</button>
               <div className="rv-drawer-title">
-                <strong>议题 #{drawerCard.card_id}</strong>
-                <small>Reviewer {cardReviewer(drawerCard)} · {drawerIdx >= 0 ? `${drawerIdx + 1}/${drawerSequence.length}` : ''}</small>
+                <strong>
+                  {/critical_weaknesses|questions_for_authors/.test(drawerCard.review?.key || '') && (
+                    <span className={`rv-refbadge ${drawerCard.review.key.includes('critical_weaknesses') ? 'rv-ref-w' : 'rv-ref-q'}`}>
+                      {shortRef(drawerCard.review.key)}
+                    </span>
+                  )} 原始意见
+                </strong>
+                <small>Reviewer {cardReviewer(drawerCard)} · 存储卡 #{drawerCard.card_id} · {drawerIdx >= 0 ? `${drawerIdx + 1}/${drawerSequence.length}` : ''}</small>
               </div>
               <StagePill stage={stageOf(drawerCard)} />
               <button type="button" className="rv-cardjump" title={`在 Board 中打开卡片 #${drawerCard.card_id}`}
-                onClick={() => jumpCard(drawerCard.card_id)}>#{drawerCard.card_id} ↗</button>
+                onClick={() => jumpCard(drawerCard.card_id)}>原卡 #{drawerCard.card_id} ↗</button>
               <button type="button" className="rv-dialog-close" onClick={() => setDrawerId(null)} aria-label="关闭详情">×</button>
             </div>
             <div className="rv-drawer-body">
