@@ -2,7 +2,7 @@
 //! 字段与 Python `Card.to_api()` / `/api/stats` / `/api/next` 逐一对齐。
 use std::collections::HashMap;
 
-use serde_json::{json, Value as Json};
+use serde_json::{Value as Json, json};
 use serde_yaml::Value as Yaml;
 
 use crate::model::{Card, DEFAULT_KIND, DEFAULT_ORIGIN, HUMAN_ORIGINS, VALID_KIND, VALID_ORIGIN};
@@ -162,6 +162,7 @@ pub fn compute_stats(apis: &Vec<Json>, all_apis: &Vec<Json>) -> Json {
     let kind_count = json!({
         "paper": all_apis.iter().filter(|a| a["kind"] == json!("paper")).count(),
         "dev": all_apis.iter().filter(|a| a["kind"] == json!("dev")).count(),
+        "doc": all_apis.iter().filter(|a| a["kind"] == json!("doc")).count(),
     });
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let now = chrono::Local::now();
@@ -197,7 +198,9 @@ pub fn compute_stats(apis: &Vec<Json>, all_apis: &Vec<Json>) -> Json {
             Some(s) => s.to_string(),
             None => "none".to_string(),
         };
-        let bucket = by_milestone.entry(milestone).or_insert_with(|| json!({"total":0,"done":0,"open":0}));
+        let bucket = by_milestone
+            .entry(milestone)
+            .or_insert_with(|| json!({"total":0,"done":0,"open":0}));
         bucket["total"] = json!(bucket["total"].as_i64().unwrap_or(0) + 1);
         if status == "done" {
             bucket["done"] = json!(bucket["done"].as_i64().unwrap_or(0) + 1);
@@ -213,7 +216,12 @@ pub fn compute_stats(apis: &Vec<Json>, all_apis: &Vec<Json>) -> Json {
         } else if let Some(due) = jstr(&a["due"]) {
             deadline_passed = due.to_string() < today;
         }
-        if deadline_passed && !matches!(status.as_str(), "done" | "deferred" | "rejected" | "cancelled") {
+        if deadline_passed
+            && !matches!(
+                status.as_str(),
+                "done" | "deferred" | "rejected" | "cancelled"
+            )
+        {
             overdue += 1;
         }
     }
@@ -286,6 +294,10 @@ pub fn compute_next(
         if jstr(&a["status"]).unwrap_or("") != "todo" {
             continue;
         }
+        // 知识文档(kind=doc)不是任务,永不进入待办队列
+        if a["kind"] == json!("doc") {
+            continue;
+        }
         if a["kind"] != json!("paper") && !include_dev {
             continue;
         }
@@ -347,7 +359,10 @@ pub fn compute_next(
 }
 
 fn due_key(a: &Json) -> String {
-    jstr(&a["due_at"]).or_else(|| jstr(&a["due"])).unwrap_or("").to_string()
+    jstr(&a["due_at"])
+        .or_else(|| jstr(&a["due"]))
+        .unwrap_or("")
+        .to_string()
 }
 
 fn status_of(snap: &Snapshot, id: i64) -> String {
@@ -416,10 +431,7 @@ pub fn focus_queue(snap: &Snapshot, cards_dir: &std::path::Path, limit: usize) -
 }
 
 /// 列表接口的通用过滤 + 排序(Python `list_issues` 的语义)。
-pub fn filter_issues(
-    apis: Vec<Json>,
-    q: &HashMap<String, String>,
-) -> Vec<Json> {
+pub fn filter_issues(apis: Vec<Json>, q: &HashMap<String, String>) -> Vec<Json> {
     let mut out: Vec<Json> = apis;
     if flag(q, "commit_pending") {
         out.retain(|a| a["commit_pending"] == json!(true));
@@ -490,7 +502,10 @@ pub fn flag(q: &HashMap<String, String>, k: &str) -> bool {
 }
 
 pub fn groups_of(apis: &[Json]) -> Vec<String> {
-    let mut set: Vec<String> = apis.iter().filter_map(|a| jstr(&a["group"]).map(|s| s.to_string())).collect();
+    let mut set: Vec<String> = apis
+        .iter()
+        .filter_map(|a| jstr(&a["group"]).map(|s| s.to_string()))
+        .collect();
     set.sort();
     set.dedup();
     set

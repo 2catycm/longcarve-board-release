@@ -3,14 +3,14 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use axum::Json as AxJson;
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::Json as AxJson;
 use futures_util::stream::Stream;
-use serde_json::{json, Value as Json};
+use serde_json::{Value as Json, json};
 use serde_yaml::{Mapping, Value as Yaml};
 
 use crate::ai_fill;
@@ -18,8 +18,8 @@ use crate::api;
 use crate::board;
 use crate::focus::Focus;
 use crate::model::{
-    now_iso, Card, DEFAULT_KIND, VALID_GTD, VALID_KIND, VALID_MODES, VALID_PRIORITY, VALID_SECTIONS,
-    VALID_STATUS,
+    Card, DEFAULT_KIND, VALID_GTD, VALID_KIND, VALID_MODES, VALID_PRIORITY, VALID_SECTIONS,
+    VALID_STATUS, now_iso,
 };
 use crate::store::Store;
 use crate::timelines;
@@ -67,7 +67,15 @@ fn invalid(field: &str, value: &str, allowed: &[&str]) -> AppError {
     let mut a = allowed.to_vec();
     a.sort_unstable();
     let list: Vec<String> = a.iter().map(|s| format!("'{}'", s)).collect();
-    AppError::new(422, format!("invalid {}: '{}'; allowed: [{}]", field, value, list.join(", ")))
+    AppError::new(
+        422,
+        format!(
+            "invalid {}: '{}'; allowed: [{}]",
+            field,
+            value,
+            list.join(", ")
+        ),
+    )
 }
 
 fn validate(field: &str, value: &str, allowed: &[&str]) -> R<()> {
@@ -92,7 +100,10 @@ fn body_bool(b: &Json, k: &str) -> Option<bool> {
     match b.get(k) {
         Some(Json::Bool(x)) => Some(*x),
         Some(Json::Number(n)) => Some(n.as_i64().unwrap_or(0) != 0),
-        Some(Json::String(s)) => Some(matches!(s.to_lowercase().as_str(), "1" | "true" | "yes" | "on")),
+        Some(Json::String(s)) => Some(matches!(
+            s.to_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )),
         _ => None,
     }
 }
@@ -116,7 +127,9 @@ fn validate_due(v: &str) -> R<()> {
 fn validate_due_at(v: &str) -> R<()> {
     if chrono::DateTime::parse_from_rfc3339(v).is_ok() {
         Ok(())
-    } else if chrono::NaiveDateTime::parse_from_str(&v.replace(' ', "T"), "%Y-%m-%dT%H:%M:%S").is_ok() {
+    } else if chrono::NaiveDateTime::parse_from_str(&v.replace(' ', "T"), "%Y-%m-%dT%H:%M:%S")
+        .is_ok()
+    {
         Err(AppError::new(422, "due_at must include a timezone offset"))
     } else {
         Err(AppError::new(422, "due_at must be an ISO datetime"))
@@ -153,7 +166,13 @@ fn reload(state: &AppState, id: i64) -> R<Json> {
 
 fn validate_completion(card: &Card) -> R<()> {
     let mode = card.meta.get("mode").and_then(|v| v.as_str()).unwrap_or("");
-    if mode == "experiment" && card.meta.get("verdict").map(|v| v.is_null()).unwrap_or(true) {
+    if mode == "experiment"
+        && card
+            .meta
+            .get("verdict")
+            .map(|v| v.is_null())
+            .unwrap_or(true)
+    {
         return Err(AppError::new(422, "实验卡要先填 verdict 才能标完成"));
     }
     if matches!(card.meta.get("requires_commit"), Some(Yaml::Bool(false))) {
@@ -175,7 +194,8 @@ fn validate_completion(card: &Card) -> R<()> {
 }
 
 fn save_card(state: &AppState, card: &mut Card) -> R<()> {
-    card.meta.insert(Yaml::String("updated".into()), Yaml::String(now_iso()));
+    card.meta
+        .insert(Yaml::String("updated".into()), Yaml::String(now_iso()));
     state
         .store
         .write_card(card)
@@ -185,11 +205,15 @@ fn save_card(state: &AppState, card: &mut Card) -> R<()> {
 fn set_status(state: &AppState, card: &mut Card, status: &str) -> R<()> {
     if status == "done" {
         validate_completion(card)?;
-        card.meta.insert(Yaml::String("done".into()), Yaml::String(now_iso()));
+        card.meta
+            .insert(Yaml::String("done".into()), Yaml::String(now_iso()));
     } else {
         card.meta.remove("done");
     }
-    card.meta.insert(Yaml::String("status".into()), Yaml::String(status.to_string()));
+    card.meta.insert(
+        Yaml::String("status".into()),
+        Yaml::String(status.to_string()),
+    );
     let _ = state;
     Ok(())
 }
@@ -230,7 +254,8 @@ pub async fn list_issues(
         if v.to_str().unwrap_or("").trim() == etag {
             let mut res = Response::new(Body::empty());
             *res.status_mut() = StatusCode::NOT_MODIFIED;
-            res.headers_mut().insert(header::ETAG, etag.parse().unwrap());
+            res.headers_mut()
+                .insert(header::ETAG, etag.parse().unwrap());
             return Ok(res);
         }
     }
@@ -248,11 +273,137 @@ pub async fn list_issues(
     let mut res = Response::new(body);
     res.headers_mut()
         .insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
-    res.headers_mut().insert(header::ETAG, etag.parse().unwrap());
+    res.headers_mut()
+        .insert(header::ETAG, etag.parse().unwrap());
     Ok(res)
 }
 
-pub async fn create_issue(State(state): State<Arc<AppState>>, AxJson(b): AxJson<Json>) -> R<Response> {
+/// 把一段 markdown(可带 YAML frontmatter)并进建卡请求体。
+///
+/// 规则:frontmatter 里的字段作为**默认值**,请求体 `b` 里显式给的同名字段优先
+/// (让"文件里写一半、API 调用补另一半"成立);markdown 的正文落到 `body`,
+/// 若标题缺失则从正文第一个 `# 一级标题`(退而求其次:第一行非空文本)推断。
+fn merge_markdown(b: &mut Json, md: &str) {
+    let obj = match b.as_object_mut() {
+        Some(o) => o,
+        None => return,
+    };
+    // 1) 拆 frontmatter;拆不出就整段当正文
+    let (fm, body) = match crate::model::split_frontmatter(md) {
+        Some((fm, body)) => (Some(fm), body),
+        None => (None, md.trim_matches('\n').to_string()),
+    };
+    // 2) frontmatter 字段作为默认值并入(不覆盖请求体已给的)
+    if let Some(fm) = fm {
+        if let Ok(Yaml::Mapping(m)) = serde_yaml::from_str::<Yaml>(&fm) {
+            for (k, v) in m.iter() {
+                if let Some(ks) = k.as_str() {
+                    // id 不接受外部指定(由后端分配);其余缺省才补
+                    if ks == "id" {
+                        continue;
+                    }
+                    if !obj.contains_key(ks) {
+                        obj.insert(ks.to_string(), api::yaml_to_json(v));
+                    }
+                }
+            }
+        }
+    }
+    // 3) 正文:请求体没显式给 body 才用 markdown 的正文
+    if obj
+        .get("body")
+        .and_then(|v| v.as_str())
+        .map(|s| s.is_empty())
+        .unwrap_or(true)
+    {
+        obj.insert("body".into(), Json::String(body.clone()));
+    }
+    // 4) 标题推断:请求体与 frontmatter 都没有标题时,从正文抠
+    let has_title = obj
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    if !has_title {
+        if let Some(t) = infer_title(&body) {
+            obj.insert("title".into(), Json::String(t));
+        }
+    }
+}
+
+/// 从 markdown 正文推断标题:优先第一个 `# 一级标题`,否则第一行非空文本(截断)。
+fn infer_title(body: &str) -> Option<String> {
+    for line in body.lines() {
+        let t = line.trim();
+        if let Some(h) = t.strip_prefix("# ") {
+            let h = h.trim();
+            if !h.is_empty() {
+                return Some(h.chars().take(120).collect());
+            }
+        }
+    }
+    for line in body.lines() {
+        let t = line.trim().trim_start_matches('#').trim();
+        if !t.is_empty() {
+            return Some(t.chars().take(120).collect());
+        }
+    }
+    None
+}
+
+/// 建卡后给出"建议补充的元信息"提示,供 CLI/前端提醒用户。缺这些不阻止建卡。
+fn meta_warnings(b: &Json) -> Vec<String> {
+    let mut w = Vec::new();
+    let origin = body_str(b, "origin").unwrap_or_default();
+    if origin.is_empty() || origin == "agent" {
+        w.push("未指定 origin(来源),默认按 agent 处理;人工建卡建议标 human_direct / human_agent_dialog 等".into());
+    }
+    if body_str(b, "priority").is_none() {
+        w.push("未指定 priority,默认 P1".into());
+    }
+    if body_str(b, "mode").is_none() {
+        w.push("未指定 mode,默认 text_simple;实验卡请标 experiment(完成时需 verdict)".into());
+    }
+    if body_str(b, "group")
+        .map(|g| g.trim().is_empty())
+        .unwrap_or(true)
+    {
+        w.push("未指定 group,卡片落到默认目录 90_inbox".into());
+    }
+    if body_str(b, "source")
+        .map(|s| s.trim().is_empty())
+        .unwrap_or(true)
+    {
+        w.push("未指定 source(来源出处),建议补充便于回溯".into());
+    }
+    w
+}
+
+pub async fn create_issue(
+    State(state): State<Arc<AppState>>,
+    AxJson(mut b): AxJson<Json>,
+) -> R<Response> {
+    // 从 markdown 文件建卡:支持服务端文件路径 `path`,或直接内联 `markdown` 文本。
+    // 两者都没有时,走原来的"逐字段 JSON 建卡"流程,行为完全不变。
+    if let Some(p) = body_str(&b, "path") {
+        let p = p.trim();
+        if !p.is_empty() {
+            let text = std::fs::read_to_string(p)
+                .map_err(|e| AppError::new(422, format!("读不到 markdown 文件 {}: {}", p, e)))?;
+            if body_str(&b, "source")
+                .map(|s| s.trim().is_empty())
+                .unwrap_or(true)
+            {
+                if let Some(o) = b.as_object_mut() {
+                    o.insert("source".into(), Json::String(format!("markdown: {}", p)));
+                }
+            }
+            merge_markdown(&mut b, &text);
+        }
+    } else if let Some(md) = body_str(&b, "markdown") {
+        merge_markdown(&mut b, &md);
+    }
+    let warnings = meta_warnings(&b);
     let mode = body_str(&b, "mode").unwrap_or_else(|| "text_simple".into());
     let status = body_str(&b, "status").unwrap_or_else(|| "todo".into());
     let priority = body_str(&b, "priority").unwrap_or_else(|| "P1".into());
@@ -265,7 +416,11 @@ pub async fn create_issue(State(state): State<Arc<AppState>>, AxJson(b): AxJson<
     validate("status", &status, &VALID_STATUS)?;
     validate("priority", &priority, &VALID_PRIORITY)?;
     if let Some(v) = &verdict {
-        validate("verdict", v, &["positive", "negative_writable", "negative_unwritable"])?;
+        validate(
+            "verdict",
+            v,
+            &["positive", "negative_writable", "negative_unwritable"],
+        )?;
     }
     if let Some(v) = &section {
         validate("section", v, &VALID_SECTIONS)?;
@@ -313,7 +468,10 @@ pub async fn create_issue(State(state): State<Arc<AppState>>, AxJson(b): AxJson<
                 .unwrap_or(&pc.path)
                 .to_string_lossy()
                 .to_string();
-            group = rel.find('/').map(|i| rel[..i].to_string()).filter(|s| !s.is_empty());
+            group = rel
+                .find('/')
+                .map(|i| rel[..i].to_string())
+                .filter(|s| !s.is_empty());
         }
     }
     let mut meta = Mapping::new();
@@ -334,7 +492,10 @@ pub async fn create_issue(State(state): State<Arc<AppState>>, AxJson(b): AxJson<
         meta.insert(Yaml::String("verdict".into()), Yaml::String(v));
     }
     if let Some(v) = milestone {
-        meta.insert(Yaml::String("milestone".into()), Yaml::String(v.trim().to_string()));
+        meta.insert(
+            Yaml::String("milestone".into()),
+            Yaml::String(v.trim().to_string()),
+        );
     }
     if let Some(v) = due {
         meta.insert(Yaml::String("due".into()), Yaml::String(v));
@@ -362,7 +523,16 @@ pub async fn create_issue(State(state): State<Arc<AppState>>, AxJson(b): AxJson<
         .store
         .create_card(meta, &body_text, group.as_deref())
         .map_err(|e| AppError::new(500, format!("建卡失败: {}", e)))?;
-    let out = reload(&state, card.id)?;
+    let mut out = reload(&state, card.id)?;
+    // 把"建议补充的元信息"附在响应里(不阻止建卡),供 CLI/前端提示用户。
+    if !warnings.is_empty() {
+        if let Some(o) = out.as_object_mut() {
+            o.insert(
+                "meta_warnings".into(),
+                Json::Array(warnings.into_iter().map(Json::String).collect()),
+            );
+        }
+    }
     Ok(with_status(StatusCode::CREATED, out))
 }
 
@@ -370,7 +540,10 @@ pub async fn get_issue(State(state): State<Arc<AppState>>, Path(id): Path<i64>) 
     Ok(AxJson(reload(&state, id)?))
 }
 
-pub async fn get_issue_raw(State(state): State<Arc<AppState>>, Path(id): Path<i64>) -> R<AxJson<Json>> {
+pub async fn get_issue_raw(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> R<AxJson<Json>> {
     let card = get_card(&state, id)?;
     let raw = std::fs::read_to_string(&card.path)
         .map_err(|e| AppError::new(500, format!("读文件失败: {}", e)))?;
@@ -392,6 +565,30 @@ pub async fn patch_issue(
     let mut changed = false;
     let origins_cfg = board::load(&state.store.cards_dir).origins;
     let allowed_origins: Vec<&str> = origins_cfg.iter().map(String::as_str).collect();
+
+    // 「拒绝/取消」是人类的终态判决: 这类卡记录了"现实已变、别再按它干活"的信息。
+    // agent 批处理(如 ai-commit、自动领卡)不该把它们悄悄拉回 todo/doing,否则新 agent
+    // 会拿过时的卡当有效任务,正是本卡(#147)要防的事。
+    // 规则: 当前是 rejected/cancelled,想改 status 成别的,必须显式带 force_revive=true
+    //       (人类在前端"复活"时带这个标志;agent 默认不带,于是被 409 挡下)。
+    let cur_status = crate::model::meta_str(&card.meta, "status", "todo");
+    let is_terminal_reject = matches!(cur_status.as_str(), "rejected" | "cancelled");
+    if is_terminal_reject {
+        if let Some(new_status) = body_str(&b, "status") {
+            if new_status != cur_status && !body_bool(&b, "force_revive").unwrap_or(false) {
+                return Err(AppError::new(
+                    409,
+                    format!(
+                        "#{} 当前是「{}」(人类终态判决)。拒绝/取消的卡不应被自动改回「{}」—— \
+                         这会让新 agent 误用过时信息。确要复活请显式带 force_revive=true(前端「复活」按钮会带),\
+                         并先确认拒绝原因是否仍成立。",
+                        id, cur_status, new_status
+                    ),
+                ));
+            }
+        }
+    }
+
     for (field, allowed) in [
         ("mode", &VALID_MODES[..]),
         ("status", &VALID_STATUS[..]),
@@ -401,17 +598,20 @@ pub async fn patch_issue(
     ] {
         if let Some(v) = body_str(&b, field) {
             validate(field, &v, allowed)?;
-            card.meta.insert(Yaml::String(field.to_string()), Yaml::String(v));
+            card.meta
+                .insert(Yaml::String(field.to_string()), Yaml::String(v));
             changed = true;
         }
     }
     if let Some(v) = body_str(&b, "origin") {
         validate("origin", &v, &allowed_origins)?;
-        card.meta.insert(Yaml::String("origin".into()), Yaml::String(v));
+        card.meta
+            .insert(Yaml::String("origin".into()), Yaml::String(v));
         changed = true;
     }
     if let Some(v) = body_str(&b, "title") {
-        card.meta.insert(Yaml::String("title".into()), Yaml::String(v));
+        card.meta
+            .insert(Yaml::String("title".into()), Yaml::String(v));
         changed = true;
     }
     if let Some(v) = body_str(&b, "body") {
@@ -419,12 +619,18 @@ pub async fn patch_issue(
         changed = true;
     }
     if let Some(v) = body_i64(&b, "order") {
-        card.meta.insert(Yaml::String("order".into()), Yaml::Number(v.into()));
+        card.meta
+            .insert(Yaml::String("order".into()), Yaml::Number(v.into()));
         changed = true;
     }
     if let Some(v) = body_str(&b, "verdict") {
-        validate("verdict", &v, &["positive", "negative_writable", "negative_unwritable"])?;
-        card.meta.insert(Yaml::String("verdict".into()), Yaml::String(v));
+        validate(
+            "verdict",
+            &v,
+            &["positive", "negative_writable", "negative_unwritable"],
+        )?;
+        card.meta
+            .insert(Yaml::String("verdict".into()), Yaml::String(v));
         changed = true;
     }
     if body_bool(&b, "clear_verdict").unwrap_or(false) {
@@ -435,7 +641,8 @@ pub async fn patch_issue(
         if v {
             card.meta.remove("requires_commit");
         } else {
-            card.meta.insert(Yaml::String("requires_commit".into()), Yaml::Bool(false));
+            card.meta
+                .insert(Yaml::String("requires_commit".into()), Yaml::Bool(false));
         }
         changed = true;
     }
@@ -445,7 +652,8 @@ pub async fn patch_issue(
     }
     if let Some(v) = body_bool(&b, "commit_pending") {
         if v {
-            card.meta.insert(Yaml::String("commit_pending".into()), Yaml::Bool(true));
+            card.meta
+                .insert(Yaml::String("commit_pending".into()), Yaml::Bool(true));
         } else {
             card.meta.remove("commit_pending");
         }
@@ -459,7 +667,10 @@ pub async fn patch_issue(
         if v.trim().is_empty() {
             return Err(AppError::new(422, "milestone cannot be empty"));
         }
-        card.meta.insert(Yaml::String("milestone".into()), Yaml::String(v.trim().to_string()));
+        card.meta.insert(
+            Yaml::String("milestone".into()),
+            Yaml::String(v.trim().to_string()),
+        );
         changed = true;
     }
     if body_bool(&b, "clear_milestone").unwrap_or(false) {
@@ -468,7 +679,8 @@ pub async fn patch_issue(
     }
     if let Some(v) = body_str(&b, "due") {
         validate_due(&v)?;
-        card.meta.insert(Yaml::String("due".into()), Yaml::String(v));
+        card.meta
+            .insert(Yaml::String("due".into()), Yaml::String(v));
         changed = true;
     }
     if body_bool(&b, "clear_due").unwrap_or(false) {
@@ -477,7 +689,8 @@ pub async fn patch_issue(
     }
     if let Some(v) = body_str(&b, "due_at") {
         validate_due_at(&v)?;
-        card.meta.insert(Yaml::String("due_at".into()), Yaml::String(v));
+        card.meta
+            .insert(Yaml::String("due_at".into()), Yaml::String(v));
         changed = true;
     }
     if body_bool(&b, "clear_due_at").unwrap_or(false) {
@@ -486,7 +699,8 @@ pub async fn patch_issue(
     }
     if let Some(v) = body_str(&b, "section") {
         validate("section", &v, &VALID_SECTIONS)?;
-        card.meta.insert(Yaml::String("section".into()), Yaml::String(v));
+        card.meta
+            .insert(Yaml::String("section".into()), Yaml::String(v));
         changed = true;
     }
     if body_bool(&b, "clear_section").unwrap_or(false) {
@@ -498,7 +712,8 @@ pub async fn patch_issue(
             return Err(AppError::new(422, "issue cannot be its own parent"));
         }
         let _ = get_card(&state, v)?;
-        card.meta.insert(Yaml::String("parent".into()), Yaml::Number(v.into()));
+        card.meta
+            .insert(Yaml::String("parent".into()), Yaml::Number(v.into()));
         changed = true;
     }
     if body_bool(&b, "clear_parent").unwrap_or(false) {
@@ -506,18 +721,31 @@ pub async fn patch_issue(
         changed = true;
     }
     if let Some(v) = body_str(&b, "source") {
-        card.meta.insert(Yaml::String("source".into()), Yaml::String(v));
+        card.meta
+            .insert(Yaml::String("source".into()), Yaml::String(v));
         changed = true;
     }
     if !changed {
         return Err(AppError::new(422, "empty patch"));
     }
-    let is_done = card.meta.get("status").and_then(|v| v.as_str()).unwrap_or("") == "done";
+    let is_done = card
+        .meta
+        .get("status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        == "done";
     if is_done
         && card.meta.get("mode").and_then(|v| v.as_str()).unwrap_or("") == "experiment"
-        && card.meta.get("verdict").map(|v| v.is_null()).unwrap_or(true)
+        && card
+            .meta
+            .get("verdict")
+            .map(|v| v.is_null())
+            .unwrap_or(true)
     {
-        return Err(AppError::new(422, "done experiment cards cannot clear verdict"));
+        return Err(AppError::new(
+            422,
+            "done experiment cards cannot clear verdict",
+        ));
     }
     if let Some(v) = body_str(&b, "status") {
         set_status(&state, &mut card, &v)?;
@@ -532,12 +760,19 @@ pub async fn toggle_issue(
     Query(q): Query<HashMap<String, String>>,
 ) -> R<AxJson<Json>> {
     let mut card = (*get_card(&state, id)?).clone();
-    let going_done = card.meta.get("status").and_then(|v| v.as_str()).unwrap_or("") != "done";
+    let going_done = card
+        .meta
+        .get("status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        != "done";
     if going_done && api::flag(&q, "allow_no_commit") {
-        card.meta.insert(Yaml::String("requires_commit".into()), Yaml::Bool(false));
+        card.meta
+            .insert(Yaml::String("requires_commit".into()), Yaml::Bool(false));
     }
     if going_done && api::flag(&q, "defer_commit") {
-        card.meta.insert(Yaml::String("commit_pending".into()), Yaml::Bool(true));
+        card.meta
+            .insert(Yaml::String("commit_pending".into()), Yaml::Bool(true));
     }
     let new_status = if going_done { "done" } else { "todo" };
     set_status(&state, &mut card, new_status)?;
@@ -545,7 +780,10 @@ pub async fn toggle_issue(
     Ok(AxJson(reload(&state, id)?))
 }
 
-pub async fn delete_issue(State(state): State<Arc<AppState>>, Path(id): Path<i64>) -> R<StatusCode> {
+pub async fn delete_issue(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> R<StatusCode> {
     let snap = state.store.snapshot();
     if !snap.cards.contains_key(&id) {
         return Err(AppError::new(404, format!("issue {} not found", id)));
@@ -590,7 +828,11 @@ pub async fn delete_issue(State(state): State<Arc<AppState>>, Path(id): Path<i64
             .and_then(|v| v.as_sequence())
             .map(|s| s.iter().filter_map(|x| x.as_i64()).collect())
             .unwrap_or_default();
-        let kept: Vec<i64> = deps.iter().cloned().filter(|d| !doomed.contains(d)).collect();
+        let kept: Vec<i64> = deps
+            .iter()
+            .cloned()
+            .filter(|d| !doomed.contains(d))
+            .collect();
         if kept != deps {
             let mut c = (**card).clone();
             c.meta.insert(
@@ -668,7 +910,10 @@ fn normalize_repo(repo: &str) -> R<String> {
         return Ok(".".to_string());
     }
     if v.starts_with('/') || v.split('/').any(|p| p == "..") {
-        return Err(AppError::new(422, "repo must be '.' or a relative path inside the worktree"));
+        return Err(AppError::new(
+            422,
+            "repo must be '.' or a relative path inside the worktree",
+        ));
     }
     Ok(v.trim_end_matches('/').to_string())
 }
@@ -701,7 +946,8 @@ pub async fn link_commit(
             entry.insert(Yaml::String("repo".into()), Yaml::String(repo));
         }
         commits.push(Yaml::Mapping(entry));
-        card.meta.insert(Yaml::String("commits".into()), Yaml::Sequence(commits));
+        card.meta
+            .insert(Yaml::String("commits".into()), Yaml::Sequence(commits));
         card.meta.remove("commit_pending");
         save_card(&state, &mut card)?;
     }
@@ -722,7 +968,11 @@ pub async fn unlink_commit(
         .cloned()
         .unwrap_or_default();
     let kept: Vec<Yaml> = match q.get("repo") {
-        None => commits.iter().filter(|c| c.get("sha").and_then(|v| v.as_str()) != Some(sha.as_str())).cloned().collect(),
+        None => commits
+            .iter()
+            .filter(|c| c.get("sha").and_then(|v| v.as_str()) != Some(sha.as_str()))
+            .cloned()
+            .collect(),
         Some(r) => {
             let repo = normalize_repo(r)?;
             commits
@@ -736,11 +986,23 @@ pub async fn unlink_commit(
         }
     };
     if kept.len() != commits.len() {
-        let is_done = card.meta.get("status").and_then(|v| v.as_str()).unwrap_or("") == "done";
-        if is_done && kept.is_empty() && !matches!(card.meta.get("requires_commit"), Some(Yaml::Bool(false))) {
-            return Err(AppError::new(422, "done cards must keep at least one linked commit"));
+        let is_done = card
+            .meta
+            .get("status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            == "done";
+        if is_done
+            && kept.is_empty()
+            && !matches!(card.meta.get("requires_commit"), Some(Yaml::Bool(false)))
+        {
+            return Err(AppError::new(
+                422,
+                "done cards must keep at least one linked commit",
+            ));
         }
-        card.meta.insert(Yaml::String("commits".into()), Yaml::Sequence(kept));
+        card.meta
+            .insert(Yaml::String("commits".into()), Yaml::Sequence(kept));
         save_card(&state, &mut card)?;
     }
     Ok(StatusCode::NO_CONTENT)
@@ -756,7 +1018,10 @@ pub async fn enrich_issue(
     let scope = body_str(&b, "scope").unwrap_or_else(|| "all".into());
     let hint = body_str(&b, "hint").unwrap_or_default();
     if !["rewrite", "meta", "all"].contains(&scope.as_str()) {
-        return Err(AppError::new(422, "scope must be one of: rewrite | meta | all"));
+        return Err(AppError::new(
+            422,
+            "scope must be one of: rewrite | meta | all",
+        ));
     }
     let card = reload(&state, id)?;
     let project = project_label(&state);
@@ -784,13 +1049,20 @@ pub async fn enrich_issue_stream(
     let scope = body_str(&b, "scope").unwrap_or_else(|| "all".into());
     let hint = body_str(&b, "hint").unwrap_or_default();
     if !["rewrite", "meta", "all"].contains(&scope.as_str()) {
-        return Err(AppError::new(422, "scope must be one of: rewrite | meta | all"));
+        return Err(AppError::new(
+            422,
+            "scope must be one of: rewrite | meta | all",
+        ));
     }
     let card = reload(&state, id)?;
     let project = project_label(&state);
     let cfg = ai_fill::config();
     let model = cfg.model.clone();
-    let provider = if cfg.base.is_empty() { "unknown".to_string() } else { cfg.base.clone() };
+    let provider = if cfg.base.is_empty() {
+        "unknown".to_string()
+    } else {
+        cfg.base.clone()
+    };
     let started = std::time::Instant::now();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ai_fill::StreamEvent>();
     let field = ai_fill::current_fields(&card);
@@ -853,10 +1125,6 @@ pub async fn enrich_issue_stream(
     Ok(Sse::new(stream))
 }
 
-fn reload_card(state: &AppState, id: i64) -> Json {
-    reload(state, id).unwrap_or(Json::Null)
-}
-
 pub async fn start_ai_commit(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
@@ -866,8 +1134,14 @@ pub async fn start_ai_commit(
     let hint = body_str(&b, "hint").unwrap_or_default();
     let also_finish = body_bool(&b, "also_finish").unwrap_or(false);
     let running = state.ai_commit.running();
-    if running.iter().any(|j| j.get("issue_id").and_then(|v| v.as_i64()) == Some(id)) {
-        return Err(AppError::new(409, format!("#{} 已经有一个 AI commit 在跑,别重复点", id)));
+    if running
+        .iter()
+        .any(|j| j.get("issue_id").and_then(|v| v.as_i64()) == Some(id))
+    {
+        return Err(AppError::new(
+            409,
+            format!("#{} 已经有一个 AI commit 在跑,别重复点", id),
+        ));
     }
     let (ok, why) = state.ai_commit.agent_available();
     if !ok {
@@ -879,17 +1153,26 @@ pub async fn start_ai_commit(
         .map_err(|e| AppError::new(500, e))?;
     let mut st = state.ai_commit.status(&job_id, 8).unwrap_or(Json::Null);
     if let Some(o) = st.as_object_mut() {
-        o.insert("note".into(), Json::String("已在后台跑;人不阻塞,继续干活,稍后看结果".into()));
+        o.insert(
+            "note".into(),
+            Json::String("已在后台跑;人不阻塞,继续干活,稍后看结果".into()),
+        );
     }
     Ok(with_status(StatusCode::ACCEPTED, st))
 }
 
-pub async fn ai_commit_status(State(state): State<Arc<AppState>>, Path(id): Path<i64>) -> R<AxJson<Json>> {
+pub async fn ai_commit_status(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> R<AxJson<Json>> {
     let _ = get_card(&state, id)?;
     Ok(AxJson(json!({"job": state.ai_commit.status_of_issue(id)})))
 }
 
-pub async fn batch_ai_commit(State(state): State<Arc<AppState>>, AxJson(b): AxJson<Json>) -> R<Response> {
+pub async fn batch_ai_commit(
+    State(state): State<Arc<AppState>>,
+    AxJson(b): AxJson<Json>,
+) -> R<Response> {
     let (ok, why) = state.ai_commit.agent_available();
     if !ok {
         return Err(AppError::new(503, format!("后台 agent 不可用: {}", why)));
@@ -903,7 +1186,10 @@ pub async fn batch_ai_commit(State(state): State<Arc<AppState>>, AxJson(b): AxJs
     q.insert("commit_pending".to_string(), "1".to_string());
     let pending = api::filter_issues(apis, &q);
     if !state.ai_commit.running().is_empty() {
-        return Err(AppError::new(409, "还有 AI commit 没跑完,等它跑完再攒下一批"));
+        return Err(AppError::new(
+            409,
+            "还有 AI commit 没跑完,等它跑完再攒下一批",
+        ));
     }
     let mut started: Vec<Json> = Vec::new();
     for card in pending.iter().take(limit) {
@@ -921,22 +1207,35 @@ pub async fn batch_ai_commit(State(state): State<Arc<AppState>>, AxJson(b): AxJs
             }
         }
     }
-    Ok(with_status(StatusCode::ACCEPTED, json!({
-        "queued": started.iter().filter_map(|j| j.get("issue_id")).cloned().collect::<Vec<_>>(),
-        "pending_total": pending.len(),
-        "jobs": started,
-        "note": "后台开始处理第一批;剩下的等这批跑完再来点一次",
-    })))
+    Ok(with_status(
+        StatusCode::ACCEPTED,
+        json!({
+            "queued": started.iter().filter_map(|j| j.get("issue_id")).cloned().collect::<Vec<_>>(),
+            "pending_total": pending.len(),
+            "jobs": started,
+            "note": "后台开始处理第一批;剩下的等这批跑完再来点一次",
+        }),
+    ))
 }
 
-pub async fn ai_commit_jobs(State(state): State<Arc<AppState>>, Query(q): Query<HashMap<String, String>>) -> R<AxJson<Json>> {
+pub async fn ai_commit_jobs(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> R<AxJson<Json>> {
     let only_running = api::flag(&q, "only_running");
-    let jobs = if only_running { state.ai_commit.running() } else { state.ai_commit.recent(20) };
+    let jobs = if only_running {
+        state.ai_commit.running()
+    } else {
+        state.ai_commit.recent(20)
+    };
     let (ok, why) = state.ai_commit.agent_available();
     Ok(AxJson(json!({"jobs": jobs, "agent": [ok, why]})))
 }
 
-pub async fn ai_commit_job(State(state): State<Arc<AppState>>, Path(job_id): Path<String>) -> R<AxJson<Json>> {
+pub async fn ai_commit_job(
+    State(state): State<Arc<AppState>>,
+    Path(job_id): Path<String>,
+) -> R<AxJson<Json>> {
     state
         .ai_commit
         .status(&job_id, 25)
@@ -958,11 +1257,19 @@ pub async fn list_timelines(
     if let Some(s) = q.get("status") {
         out.retain(|a| jstr(&a["status"]).unwrap_or("") == s.as_str());
     }
-    out.sort_by_key(|a| (jstr(&a["status"]).unwrap_or("") != "active", a["id"].as_i64().unwrap_or(0)));
+    out.sort_by_key(|a| {
+        (
+            jstr(&a["status"]).unwrap_or("") != "active",
+            a["id"].as_i64().unwrap_or(0),
+        )
+    });
     Ok(AxJson(Json::Array(out)))
 }
 
-pub async fn create_timeline(State(state): State<Arc<AppState>>, AxJson(b): AxJson<Json>) -> R<Response> {
+pub async fn create_timeline(
+    State(state): State<Arc<AppState>>,
+    AxJson(b): AxJson<Json>,
+) -> R<Response> {
     let name = body_str(&b, "name").unwrap_or_default().trim().to_string();
     if name.is_empty() {
         return Err(AppError::new(422, "name cannot be empty"));
@@ -972,8 +1279,14 @@ pub async fn create_timeline(State(state): State<Arc<AppState>>, AxJson(b): AxJs
         return Err(invalid("status", &status, &timelines::VALID_STATUS));
     }
     let all = state.timelines.scan();
-    if all.values().any(|t| t.meta.get("name").and_then(|v| v.as_str()) == Some(name.as_str())) {
-        return Err(AppError::new(422, format!("timeline name already exists: '{}'", name)));
+    if all
+        .values()
+        .any(|t| t.meta.get("name").and_then(|v| v.as_str()) == Some(name.as_str()))
+    {
+        return Err(AppError::new(
+            422,
+            format!("timeline name already exists: '{}'", name),
+        ));
     }
     let mut meta = Mapping::new();
     meta.insert(Yaml::String("name".into()), Yaml::String(name));
@@ -988,9 +1301,17 @@ pub async fn create_timeline(State(state): State<Arc<AppState>>, AxJson(b): AxJs
     meta.insert(Yaml::String("status".into()), Yaml::String(status));
     meta.insert(
         Yaml::String("source".into()),
-        Yaml::String(body_str(&b, "source").unwrap_or_default().trim().to_string()),
+        Yaml::String(
+            body_str(&b, "source")
+                .unwrap_or_default()
+                .trim()
+                .to_string(),
+        ),
     );
-    meta.insert(Yaml::String("dates".into()), Yaml::Sequence(validate_dates(&b)?));
+    meta.insert(
+        Yaml::String("dates".into()),
+        Yaml::Sequence(validate_dates(&b)?),
+    );
     let body_text = body_str(&b, "body").unwrap_or_default();
     let t = state
         .timelines
@@ -1005,29 +1326,58 @@ fn validate_dates(b: &Json) -> R<Vec<Yaml>> {
     let empty: Vec<Json> = Vec::new();
     let arr = b.get("dates").and_then(|v| v.as_array()).unwrap_or(&empty);
     for (i, d) in arr.iter().enumerate() {
-        let label = d.get("label").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let label = d
+            .get("label")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
         if label.is_empty() {
-            return Err(AppError::new(422, format!("dates[{}].label cannot be empty", i + 1)));
+            return Err(AppError::new(
+                422,
+                format!("dates[{}].label cannot be empty", i + 1),
+            ));
         }
-        let date = d.get("date").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let date = d
+            .get("date")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         if chrono::DateTime::parse_from_rfc3339(&date).is_err() {
-            return Err(AppError::new(422, format!("dates[{}].date must be an ISO datetime", i + 1)));
+            return Err(AppError::new(
+                422,
+                format!("dates[{}].date must be an ISO datetime", i + 1),
+            ));
         }
         if !date.contains('+') && !date.ends_with('Z') && !date.contains("-0") {
             // 允许 ±HH:MM / Z;没有时区就报错(与 Python 一致)
-            if chrono::NaiveDateTime::parse_from_str(&date.replace(' ', "T"), "%Y-%m-%dT%H:%M:%S").is_ok()
-                || chrono::NaiveDateTime::parse_from_str(&date.replace(' ', "T"), "%Y-%m-%dT%H:%M").is_ok()
+            if chrono::NaiveDateTime::parse_from_str(&date.replace(' ', "T"), "%Y-%m-%dT%H:%M:%S")
+                .is_ok()
+                || chrono::NaiveDateTime::parse_from_str(&date.replace(' ', "T"), "%Y-%m-%dT%H:%M")
+                    .is_ok()
             {
-                return Err(AppError::new(422, format!("dates[{}].date must include a timezone offset", i + 1)));
+                return Err(AppError::new(
+                    422,
+                    format!("dates[{}].date must include a timezone offset", i + 1),
+                ));
             }
-            return Err(AppError::new(422, format!("dates[{}].date must be an ISO datetime", i + 1)));
+            return Err(AppError::new(
+                422,
+                format!("dates[{}].date must be an ISO datetime", i + 1),
+            ));
         }
         let mut m = Mapping::new();
         m.insert(Yaml::String("date".into()), Yaml::String(date.clone()));
         m.insert(Yaml::String("label".into()), Yaml::String(label));
         m.insert(
             Yaml::String("goal".into()),
-            Yaml::String(d.get("goal").and_then(|v| v.as_str()).unwrap_or("").trim().to_string()),
+            Yaml::String(
+                d.get("goal")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string(),
+            ),
         );
         let ms: Vec<Yaml> = d
             .get("milestones")
@@ -1052,13 +1402,19 @@ fn validate_dates(b: &Json) -> R<Vec<Yaml>> {
     let mut out = Vec::new();
     for (i, e) in entries.into_iter().enumerate() {
         let mut m = e.as_mapping().cloned().unwrap_or_default();
-        m.insert(Yaml::String("id".into()), Yaml::Number((i as i64 + 1).into()));
+        m.insert(
+            Yaml::String("id".into()),
+            Yaml::Number((i as i64 + 1).into()),
+        );
         out.push(Yaml::Mapping(m));
     }
     Ok(out)
 }
 
-pub async fn get_timeline(State(state): State<Arc<AppState>>, Path(id): Path<i64>) -> R<AxJson<Json>> {
+pub async fn get_timeline(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> R<AxJson<Json>> {
     let all = state.timelines.scan();
     let t = all
         .get(&id)
@@ -1083,36 +1439,52 @@ pub async fn patch_timeline(
         if name.is_empty() {
             return Err(AppError::new(422, "name cannot be empty"));
         }
-        if all
-            .values()
-            .any(|x| x.id != id && x.meta.get("name").and_then(|v| v.as_str()) == Some(name.as_str()))
-        {
-            return Err(AppError::new(422, format!("timeline name already exists: '{}'", name)));
+        if all.values().any(|x| {
+            x.id != id && x.meta.get("name").and_then(|v| v.as_str()) == Some(name.as_str())
+        }) {
+            return Err(AppError::new(
+                422,
+                format!("timeline name already exists: '{}'", name),
+            ));
         }
-        t.meta.insert(Yaml::String("name".into()), Yaml::String(name));
+        t.meta
+            .insert(Yaml::String("name".into()), Yaml::String(name));
         changed = true;
     }
     if let Some(v) = body_str(&b, "venue") {
-        t.meta.insert(Yaml::String("venue".into()), Yaml::String(v.trim().to_string()));
+        t.meta.insert(
+            Yaml::String("venue".into()),
+            Yaml::String(v.trim().to_string()),
+        );
         changed = true;
     }
     if let Some(v) = body_str(&b, "goal") {
-        t.meta.insert(Yaml::String("goal".into()), Yaml::String(v.trim().to_string()));
+        t.meta.insert(
+            Yaml::String("goal".into()),
+            Yaml::String(v.trim().to_string()),
+        );
         changed = true;
     }
     if let Some(v) = body_str(&b, "status") {
         if !timelines::VALID_STATUS.contains(&v.as_str()) {
             return Err(invalid("status", &v, &timelines::VALID_STATUS));
         }
-        t.meta.insert(Yaml::String("status".into()), Yaml::String(v));
+        t.meta
+            .insert(Yaml::String("status".into()), Yaml::String(v));
         changed = true;
     }
     if let Some(v) = body_str(&b, "source") {
-        t.meta.insert(Yaml::String("source".into()), Yaml::String(v.trim().to_string()));
+        t.meta.insert(
+            Yaml::String("source".into()),
+            Yaml::String(v.trim().to_string()),
+        );
         changed = true;
     }
     if b.get("dates").is_some() {
-        t.meta.insert(Yaml::String("dates".into()), Yaml::Sequence(validate_dates(&b)?));
+        t.meta.insert(
+            Yaml::String("dates".into()),
+            Yaml::Sequence(validate_dates(&b)?),
+        );
         changed = true;
     }
     if let Some(v) = body_str(&b, "body") {
@@ -1122,7 +1494,8 @@ pub async fn patch_timeline(
     if !changed {
         return Err(AppError::new(422, "empty patch"));
     }
-    t.meta.insert(Yaml::String("updated".into()), Yaml::String(now_iso()));
+    t.meta
+        .insert(Yaml::String("updated".into()), Yaml::String(now_iso()));
     state
         .timelines
         .write(&t)
@@ -1132,7 +1505,10 @@ pub async fn patch_timeline(
     Ok(AxJson(timelines::timeline_to_api(t2, &state.timelines.dir)))
 }
 
-pub async fn delete_timeline(State(state): State<Arc<AppState>>, Path(id): Path<i64>) -> R<StatusCode> {
+pub async fn delete_timeline(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> R<StatusCode> {
     let all = state.timelines.scan();
     let t = all
         .get(&id)
@@ -1150,11 +1526,17 @@ pub async fn next_issues(
     State(state): State<Arc<AppState>>,
     Query(q): Query<HashMap<String, String>>,
 ) -> R<AxJson<Json>> {
-    let limit = q.get("limit").and_then(|s| s.parse().ok()).unwrap_or(10usize);
+    let limit = q
+        .get("limit")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(10usize);
     if limit < 1 || limit > 100 {
         return Err(AppError::new(422, "limit must be within 1..100"));
     }
-    let wip_limit = q.get("wip_limit").and_then(|s| s.parse().ok()).unwrap_or(2i64);
+    let wip_limit = q
+        .get("wip_limit")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(2i64);
     if wip_limit < 1 || wip_limit > 20 {
         return Err(AppError::new(422, "wip_limit must be within 1..20"));
     }
@@ -1175,18 +1557,35 @@ pub async fn next_issues(
 pub async fn groups(State(state): State<Arc<AppState>>) -> R<AxJson<Json>> {
     let snap = state.store.snapshot();
     let apis = api::cards_to_api(&snap, &state.store.cards_dir);
-    Ok(AxJson(Json::Array(api::groups_of(&apis).into_iter().map(Json::String).collect())))
+    Ok(AxJson(Json::Array(
+        api::groups_of(&apis)
+            .into_iter()
+            .map(Json::String)
+            .collect(),
+    )))
 }
 
-pub async fn stats(State(state): State<Arc<AppState>>, Query(q): Query<HashMap<String, String>>) -> R<AxJson<Json>> {
+pub async fn stats(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> R<AxJson<Json>> {
     if let Some(k) = q.get("kind") {
         validate("kind", k, &VALID_KIND)?;
     }
     let snap = state.store.snapshot();
     let all = api::cards_to_api(&snap, &state.store.cards_dir);
     let scoped: Vec<Json> = match q.get("kind") {
-        Some(k) => all.iter().filter(|a| jstr(&a["kind"]).unwrap_or("") == k.as_str()).cloned().collect(),
-        None => all.clone(),
+        Some(k) => all
+            .iter()
+            .filter(|a| jstr(&a["kind"]).unwrap_or("") == k.as_str())
+            .cloned()
+            .collect(),
+        // 知识文档(kind=doc)不是任务: 默认任务统计口径不含 doc,显式传 kind=doc 时才单独统计
+        None => all
+            .iter()
+            .filter(|a| jstr(&a["kind"]).unwrap_or("") != "doc")
+            .cloned()
+            .collect(),
     };
     let mut out = api::compute_stats(&scoped, &all);
     if let Some(o) = out.as_object_mut() {
@@ -1204,6 +1603,25 @@ pub async fn stats(State(state): State<Arc<AppState>>, Query(q): Query<HashMap<S
                     .collect(),
             ),
         );
+        // id 冲突明细: id -> [{rel, title, created, kept}, ...]。前端据此同屏展示所有撞号卡,
+        // 并提供「自动修复」(把除保留外的重编号)。只有真撞号才非空。
+        let mut conflicts: Vec<Json> = snap
+            .conflicts
+            .iter()
+            .map(|(id, files)| {
+                json!({
+                    "id": id,
+                    "files": files.iter().map(|f| json!({
+                        "rel": f.rel,
+                        "title": f.title,
+                        "created": f.created,
+                        "kept": f.kept,
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        conflicts.sort_by_key(|c| c["id"].as_i64().unwrap_or(0));
+        o.insert("id_conflicts".into(), Json::Array(conflicts));
     }
     Ok(AxJson(out))
 }
@@ -1212,6 +1630,197 @@ pub async fn stats(State(state): State<Arc<AppState>>, Query(q): Query<HashMap<S
 /// 前端的抬头、副标、外部论文关键词都从这里拿,代码里不再写死某个项目的名字。
 pub async fn board(State(state): State<Arc<AppState>>) -> R<AxJson<Json>> {
     Ok(AxJson(board::to_json(&board::load(&state.store.cards_dir))))
+}
+
+/// GET /api/ai-config —— 读当前 AI 配置(给前端设置界面回显)。
+///
+/// 不回传完整 key(脱敏成 `sk-***末4位`),只告诉前端"配了没、配的什么模型/地址、来源"。
+pub async fn get_ai_config() -> R<AxJson<Json>> {
+    let cfg = ai_fill::config();
+    let masked = if cfg.key.is_empty() {
+        String::new()
+    } else if cfg.key.len() <= 8 {
+        "***".to_string()
+    } else {
+        format!("{}***{}", &cfg.key[..3], &cfg.key[cfg.key.len() - 4..])
+    };
+    // 文件配置是否存在(用于前端区分"文件配的" vs"环境变量/codewhale 兜底的")
+    let file_exists = ai_fill::config_file_path().exists();
+    Ok(AxJson(json!({
+        "base_url": cfg.base,
+        "model": cfg.model,
+        "key_masked": masked,
+        "key_set": !cfg.key.is_empty(),
+        "from_file": file_exists,
+        "config_path": ai_fill::config_file_path().display().to_string(),
+    })))
+}
+
+/// PUT /api/ai-config —— 前端写 AI 配置到 `.board_ai_config.json`。
+///
+/// body: {base_url, key, model}。key 为空串时保留原 key(前端回显是脱敏的,不想覆盖就别传)。
+pub async fn put_ai_config(AxJson(b): AxJson<Json>) -> R<AxJson<Json>> {
+    let path = ai_fill::config_file_path();
+    // 读旧文件(保留未传的字段,尤其 key)
+    let old: Json = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(|| json!({}));
+    let pick = |k: &str| -> Option<String> {
+        b.get(k)
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    let base_url = pick("base_url")
+        .or_else(|| {
+            old.get("base_url")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+        })
+        .unwrap_or_default();
+    let model = pick("model")
+        .or_else(|| old.get("model").and_then(|v| v.as_str()).map(String::from))
+        .unwrap_or_default();
+    // key: 显式传了非空才更新;否则保留旧值
+    let key = pick("key")
+        .or_else(|| old.get("key").and_then(|v| v.as_str()).map(String::from))
+        .unwrap_or_default();
+    let doc = json!({ "base_url": base_url, "key": key, "model": model });
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(
+        &path,
+        serde_json::to_string_pretty(&doc).unwrap_or_default(),
+    )
+    .map_err(|e| AppError::new(500, format!("写配置失败: {}", e)))?;
+    // 回显脱敏结果
+    get_ai_config().await
+}
+
+/// GET /api/related —— 关联项目(联邦)发现。
+///
+/// 读本仓 BOARD.md 的 `related:`,对每个关联项目:
+///   1. 把 `path`(相对本仓根)解析成绝对路径,顺着软链找到对方仓库根;
+///   2. 读对方 `revision_plan/.board_runtime.json` 拿它的 api_base 与标题;
+///   3. 探活(文件在 + started_at 可读)即标 alive=true,前端据此决定内嵌还是纯跳转。
+///
+/// 只读、无副作用。对方没起/没软链/清单缺失都不报错 —— 返回 alive=false 让前端降级。
+pub async fn related(State(state): State<Arc<AppState>>) -> R<AxJson<Json>> {
+    let cfg = board::load(&state.store.cards_dir);
+    let repo_root = crate::repo_root();
+    let mut out: Vec<Json> = Vec::new();
+    for r in &cfg.related {
+        let repo_dir = repo_root.join(&r.path);
+        // 软链/相对路径都归一到真实路径,再读运行时清单
+        let canon = std::fs::canonicalize(&repo_dir).unwrap_or(repo_dir.clone());
+        let manifest_path = canon.join("revision_plan").join(".board_runtime.json");
+        let mut alive = false;
+        // 只暴露端口,不暴露 host —— host 由前端用「当前页面的 hostname」来拼。
+        // 后端写的 host 是它自己视角的回环(127.0.0.1),直接给浏览器用必然连不上
+        // (浏览器的 127.0.0.1 是用户机器,不是服务器)。局域网/端口转发访问时更是如此。
+        let mut api_port = Json::Null;
+        let mut web_port = Json::Null;
+        let mut title = Json::Null;
+        if let Ok(text) = std::fs::read_to_string(&manifest_path) {
+            if let Ok(doc) = serde_json::from_str::<Json>(&text) {
+                if let Some(port) = doc.get("port").and_then(|v| v.as_u64()) {
+                    api_port = Json::from(port);
+                    // 88 生产前端端口固定 5188；其他环境可用 BOARD_WEB_PORT 覆盖
+                    let web = std::env::var("BOARD_WEB_PORT")
+                        .ok()
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .unwrap_or(5188);
+                    web_port = Json::from(web);
+                    alive = true;
+                }
+                // 对方看板的 BOARD.md 标题(给工作区切换器显示用),读不到就留空
+                let other = board::load(&canon.join("revision_plan").join("cards"));
+                if !other.title.is_empty() {
+                    title = Json::String(other.title.clone());
+                }
+            }
+        }
+        out.push(json!({
+            "name": r.name,
+            "path": r.path,
+            "exists": canon.exists(),
+            "alive": alive,
+            // 前端据此拼 `${location.protocol}//${location.hostname}:${api_port}`
+            "api_port": api_port,
+            "web_port": web_port,
+            "title": title,
+        }));
+    }
+    Ok(AxJson(Json::Array(out)))
+}
+/// POST /api/conflicts/resolve —— 自动修复 id 冲突。
+///
+/// body: {id, keep?: "<rel>", renumber?: ["<rel>", ...]}
+///   - 只给 id: 默认保留冲突组里**创建时间最早**的那张,其余全部重编号到新号。
+///   - 给 keep: 保留指定 rel,其余重编号。
+///   - 给 renumber: 只重编号列出的这些 rel(前端勾选的意愿),其余不动。
+/// 返回每个被重编号文件的 {rel, old_id, new_id, new_rel}。
+pub async fn resolve_conflict(
+    State(state): State<Arc<AppState>>,
+    AxJson(b): AxJson<Json>,
+) -> R<AxJson<Json>> {
+    let id = b
+        .get("id")
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| AppError::new(422, "缺少 id"))?;
+    let snap = state.store.snapshot();
+    let group = snap
+        .conflicts
+        .get(&id)
+        .ok_or_else(|| AppError::new(404, format!("id {} 当前没有冲突", id)))?;
+
+    // 决定要重编号哪些文件(用 rel 标识)
+    let targets: Vec<String> = if let Some(arr) = b.get("renumber").and_then(|v| v.as_array()) {
+        // 前端显式指定: 只重编这些
+        arr.iter()
+            .filter_map(|v| v.as_str())
+            .map(String::from)
+            .collect()
+    } else {
+        // 保留一张(keep 指定,或默认最早创建的 = 组里第一个,因为已按 created 升序排),其余重编
+        let keep = b
+            .get("keep")
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .unwrap_or_else(|| group.first().map(|f| f.rel.clone()).unwrap_or_default());
+        group
+            .iter()
+            .filter(|f| f.rel != keep)
+            .map(|f| f.rel.clone())
+            .collect()
+    };
+    if targets.is_empty() {
+        return Err(AppError::new(
+            422,
+            "没有要重编号的文件(至少保留 1 张、重编其余)",
+        ));
+    }
+
+    let mut results: Vec<Json> = Vec::new();
+    for rel in &targets {
+        // rel 必须属于该冲突组,避免误改
+        let cf = group
+            .iter()
+            .find(|f| &f.rel == rel)
+            .ok_or_else(|| AppError::new(422, format!("{} 不属于 id {} 的冲突组", rel, id)))?;
+        let (old_id, new_id, new_path) = state
+            .store
+            .renumber_card(&cf.abs)
+            .map_err(|e| AppError::new(500, format!("重编号 {} 失败: {}", rel, e)))?;
+        let new_rel = new_path
+            .strip_prefix(&state.store.cards_dir)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| new_path.to_string_lossy().to_string());
+        results.push(json!({ "rel": rel, "old_id": old_id, "new_id": new_id, "new_rel": new_rel }));
+    }
+    Ok(AxJson(json!({ "resolved": results })))
 }
 
 // ---------- labels(图表交叉引用) ----------
@@ -1226,9 +1835,7 @@ pub async fn board(State(state): State<Arc<AppState>>) -> R<AxJson<Json>> {
 /// 那份 JSON 会被反复重新生成(另一个 agent 正在扫卡替换旧编号),所以这里
 /// 每次请求都重读文件,不在进程里缓存。
 pub async fn labels() -> R<AxJson<Json>> {
-    let path = crate::repo_root()
-        .join("output")
-        .join("label_numbers.json");
+    let path = crate::repo_root().join("output").join("label_numbers.json");
     let text = std::fs::read_to_string(&path).map_err(|e| {
         AppError::new(
             404,
@@ -1288,13 +1895,18 @@ fn focus_payload(state: &AppState, st: &Json) -> Json {
     let f = focus_obj(state);
     let snap = state.store.snapshot();
     let issue_id = st.get("issue_id").and_then(|v| v.as_i64());
-    let card = issue_id.and_then(|i| snap.cards.get(&i)).map(|c| api::card_to_api(c, &snap, &state.store.cards_dir));
+    let card = issue_id
+        .and_then(|i| snap.cards.get(&i))
+        .map(|c| api::card_to_api(c, &snap, &state.store.cards_dir));
     let apis = api::cards_to_api(&snap, &state.store.cards_dir);
     let open_cards: Vec<&Json> = apis
         .iter()
         .filter(|a| matches!(jstr(&a["status"]).unwrap_or(""), "doing" | "todo"))
         .collect();
-    let done = apis.iter().filter(|a| jstr(&a["status"]).unwrap_or("") == "done").count() as i64;
+    let done = apis
+        .iter()
+        .filter(|a| jstr(&a["status"]).unwrap_or("") == "done")
+        .count() as i64;
     let active = done + open_cards.len() as i64;
     let remaining = Focus::remaining_seconds(st);
     let mut out = st.clone();
@@ -1305,7 +1917,10 @@ fn focus_payload(state: &AppState, st: &Json) -> Json {
         );
         o.insert("cheer".into(), Json::String(Focus::cheer()));
         o.insert("card".into(), card.unwrap_or(Json::Null));
-        o.insert("queue".into(), Json::Array(api::focus_queue(&snap, &state.store.cards_dir, 6)));
+        o.insert(
+            "queue".into(),
+            Json::Array(api::focus_queue(&snap, &state.store.cards_dir, 6)),
+        );
         o.insert(
             "progress".into(),
             json!({
@@ -1326,23 +1941,42 @@ pub async fn get_focus(State(state): State<Arc<AppState>>) -> R<AxJson<Json>> {
     Ok(AxJson(focus_payload(&state, &st)))
 }
 
-pub async fn start_focus(State(state): State<Arc<AppState>>, AxJson(b): AxJson<Json>) -> R<AxJson<Json>> {
+pub async fn start_focus(
+    State(state): State<Arc<AppState>>,
+    AxJson(b): AxJson<Json>,
+) -> R<AxJson<Json>> {
     let minutes = body_i64(&b, "minutes").unwrap_or(25);
     if minutes < 1 || minutes > 180 {
         return Err(AppError::new(422, "minutes must be within 1..180"));
     }
     let f = focus_obj(&state);
     let mut st = f.load();
-    let goal = body_str(&b, "goal").unwrap_or_else(|| st.get("goal").and_then(|v| v.as_str()).unwrap_or("").to_string());
+    let goal = body_str(&b, "goal").unwrap_or_else(|| {
+        st.get("goal")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    });
     if let Some(id) = body_i64(&b, "issue_id") {
         let mut card = (*get_card(&state, id)?).clone();
-        if card.meta.get("status").and_then(|v| v.as_str()).unwrap_or("") == "todo" {
-            card.meta.insert(Yaml::String("status".into()), Yaml::String("doing".into()));
+        if card
+            .meta
+            .get("status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            == "todo"
+        {
+            card.meta
+                .insert(Yaml::String("status".into()), Yaml::String("doing".into()));
             save_card(&state, &mut card)?;
         }
-        st.as_object_mut().unwrap().insert("issue_id".into(), Json::from(id));
+        st.as_object_mut()
+            .unwrap()
+            .insert("issue_id".into(), Json::from(id));
     }
-    let started = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.6f+00:00").to_string();
+    let started = chrono::Utc::now()
+        .format("%Y-%m-%dT%H:%M:%S%.6f+00:00")
+        .to_string();
     {
         let o = st.as_object_mut().unwrap();
         o.insert("phase".into(), Json::String("work".into()));
@@ -1351,20 +1985,42 @@ pub async fn start_focus(State(state): State<Arc<AppState>>, AxJson(b): AxJson<J
         o.insert("goal".into(), Json::String(goal.clone()));
     }
     let issue_id = st.get("issue_id").and_then(|v| v.as_i64());
-    Focus::append_log(&mut st, "start", &format!("开始 {} 分钟 · {}", minutes, if goal.is_empty() { "无目标描述" } else { &goal }), issue_id);
-    let saved = f.save(&st).map_err(|e| AppError::new(500, format!("写聚焦状态失败: {}", e)))?;
+    Focus::append_log(
+        &mut st,
+        "start",
+        &format!(
+            "开始 {} 分钟 · {}",
+            minutes,
+            if goal.is_empty() {
+                "无目标描述"
+            } else {
+                &goal
+            }
+        ),
+        issue_id,
+    );
+    let saved = f
+        .save(&st)
+        .map_err(|e| AppError::new(500, format!("写聚焦状态失败: {}", e)))?;
     Ok(AxJson(focus_payload(&state, &saved)))
 }
 
-pub async fn start_break(State(state): State<Arc<AppState>>, AxJson(b): AxJson<Json>) -> R<AxJson<Json>> {
+pub async fn start_break(
+    State(state): State<Arc<AppState>>,
+    AxJson(b): AxJson<Json>,
+) -> R<AxJson<Json>> {
     let minutes = body_i64(&b, "minutes").unwrap_or(5);
     let f = focus_obj(&state);
     let mut st = f.load();
     if st.get("phase").and_then(|v| v.as_str()).unwrap_or("") == "work" {
         let p = st.get("pomodoros").and_then(|v| v.as_i64()).unwrap_or(0) + 1;
-        st.as_object_mut().unwrap().insert("pomodoros".into(), Json::from(p));
+        st.as_object_mut()
+            .unwrap()
+            .insert("pomodoros".into(), Json::from(p));
     }
-    let started = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.6f+00:00").to_string();
+    let started = chrono::Utc::now()
+        .format("%Y-%m-%dT%H:%M:%S%.6f+00:00")
+        .to_string();
     {
         let o = st.as_object_mut().unwrap();
         o.insert("phase".into(), Json::String("break".into()));
@@ -1373,8 +2029,15 @@ pub async fn start_break(State(state): State<Arc<AppState>>, AxJson(b): AxJson<J
     }
     let pomodoros = st.get("pomodoros").and_then(|v| v.as_i64()).unwrap_or(0);
     let issue_id = st.get("issue_id").and_then(|v| v.as_i64());
-    Focus::append_log(&mut st, "break", &format!("休息 {} 分钟(累计 {} 个番茄)", minutes, pomodoros), issue_id);
-    let saved = f.save(&st).map_err(|e| AppError::new(500, format!("写聚焦状态失败: {}", e)))?;
+    Focus::append_log(
+        &mut st,
+        "break",
+        &format!("休息 {} 分钟(累计 {} 个番茄)", minutes, pomodoros),
+        issue_id,
+    );
+    let saved = f
+        .save(&st)
+        .map_err(|e| AppError::new(500, format!("写聚焦状态失败: {}", e)))?;
     Ok(AxJson(focus_payload(&state, &saved)))
 }
 
@@ -1388,11 +2051,16 @@ pub async fn stop_focus(State(state): State<Arc<AppState>>) -> R<AxJson<Json>> {
     }
     let issue_id = st.get("issue_id").and_then(|v| v.as_i64());
     Focus::append_log(&mut st, "stop", "停表", issue_id);
-    let saved = f.save(&st).map_err(|e| AppError::new(500, format!("写聚焦状态失败: {}", e)))?;
+    let saved = f
+        .save(&st)
+        .map_err(|e| AppError::new(500, format!("写聚焦状态失败: {}", e)))?;
     Ok(AxJson(focus_payload(&state, &saved)))
 }
 
-pub async fn add_note(State(state): State<Arc<AppState>>, AxJson(b): AxJson<Json>) -> R<AxJson<Json>> {
+pub async fn add_note(
+    State(state): State<Arc<AppState>>,
+    AxJson(b): AxJson<Json>,
+) -> R<AxJson<Json>> {
     let text = body_str(&b, "text").unwrap_or_default().trim().to_string();
     if text.is_empty() {
         return Err(AppError::new(422, "empty note"));
@@ -1417,34 +2085,49 @@ pub async fn add_note(State(state): State<Arc<AppState>>, AxJson(b): AxJson<Json
                     _ => "备注",
                 };
                 let line = format!("\n\n- [{} {}] {}\n", label, now_iso(), text);
-                card.body = format!("{}{}", card.body.trim_end(), line).trim_start_matches('\n').to_string();
+                card.body = format!("{}{}", card.body.trim_end(), line)
+                    .trim_start_matches('\n')
+                    .to_string();
                 let _ = save_card(&state, &mut card);
             }
         }
     }
-    let saved = f.save(&st).map_err(|e| AppError::new(500, format!("写聚焦状态失败: {}", e)))?;
+    let saved = f
+        .save(&st)
+        .map_err(|e| AppError::new(500, format!("写聚焦状态失败: {}", e)))?;
     Ok(AxJson(focus_payload(&state, &saved)))
 }
 
-pub async fn assign_focus(State(state): State<Arc<AppState>>, AxJson(b): AxJson<Json>) -> R<AxJson<Json>> {
+pub async fn assign_focus(
+    State(state): State<Arc<AppState>>,
+    AxJson(b): AxJson<Json>,
+) -> R<AxJson<Json>> {
     let f = focus_obj(&state);
     let mut st = f.load();
     if let Some(id) = body_i64(&b, "issue_id") {
         let _ = get_card(&state, id)?;
-        st.as_object_mut().unwrap().insert("issue_id".into(), Json::from(id));
+        st.as_object_mut()
+            .unwrap()
+            .insert("issue_id".into(), Json::from(id));
     }
     if let Some(v) = body_str(&b, "assignment") {
         if !v.is_empty() {
-            st.as_object_mut().unwrap().insert("assignment".into(), Json::String(v.clone()));
+            st.as_object_mut()
+                .unwrap()
+                .insert("assignment".into(), Json::String(v.clone()));
         }
     }
     if let Some(v) = body_str(&b, "goal") {
         if !v.is_empty() {
-            st.as_object_mut().unwrap().insert("goal".into(), Json::String(v.clone()));
+            st.as_object_mut()
+                .unwrap()
+                .insert("goal".into(), Json::String(v.clone()));
         }
     }
     if let Some(v) = body_i64(&b, "minutes") {
-        st.as_object_mut().unwrap().insert("minutes".into(), Json::from(v));
+        st.as_object_mut()
+            .unwrap()
+            .insert("minutes".into(), Json::from(v));
     }
     let log_text = body_str(&b, "goal")
         .filter(|s| !s.is_empty())
@@ -1452,7 +2135,9 @@ pub async fn assign_focus(State(state): State<Arc<AppState>>, AxJson(b): AxJson<
         .unwrap_or_else(|| "派工".to_string());
     let issue_id = st.get("issue_id").and_then(|v| v.as_i64());
     Focus::append_log(&mut st, "assign", &log_text, issue_id);
-    let saved = f.save(&st).map_err(|e| AppError::new(500, format!("写聚焦状态失败: {}", e)))?;
+    let saved = f
+        .save(&st)
+        .map_err(|e| AppError::new(500, format!("写聚焦状态失败: {}", e)))?;
     Ok(AxJson(focus_payload(&state, &saved)))
 }
 
@@ -1509,7 +2194,11 @@ fn parse_search_opts<'a>(
         if m.is_empty() { "auto" } else { m }
     };
     if !["auto", "bm25", "semantic", "hybrid"].contains(&mode) {
-        return Err(invalid("mode", mode, &["auto", "bm25", "semantic", "hybrid"]));
+        return Err(invalid(
+            "mode",
+            mode,
+            &["auto", "bm25", "semantic", "hybrid"],
+        ));
     }
     let k = q_get(q, &["k", "limit"])
         .parse::<usize>()
@@ -1540,11 +2229,14 @@ pub async fn search_cards(
 ) -> R<Response> {
     let query = q_get(&q, &["q", "query"]);
     if query.trim().is_empty() {
-        return Err(AppError::new(422, "missing q: /api/search?q=学习率审计&k=10"));
+        return Err(AppError::new(
+            422,
+            "missing q: /api/search?q=学习率审计&k=10",
+        ));
     }
     let opts = parse_search_opts(&q, query.trim(), None)?;
     let snap = state.store.snapshot();
-    let idx = state.search.index(&snap, &state.store.cards_dir);
+    let idx = state.search.index(&snap, &state.store.cards_dir).await;
     state.search.kick_vectors(snap.clone(), idx.clone());
     if opts.mode == "semantic" && !state.search.semantic_available(&idx) {
         return Err(AppError::new(
@@ -1575,7 +2267,7 @@ pub async fn search_cards(
 /// `GET /api/search/status` —— 索引状态(前端文档页/排查用)。
 pub async fn search_status(State(state): State<Arc<AppState>>) -> R<AxJson<Json>> {
     let snap = state.store.snapshot();
-    let idx = state.search.index(&snap, &state.store.cards_dir);
+    let idx = state.search.index(&snap, &state.store.cards_dir).await;
     Ok(AxJson(state.search.status(&idx)))
 }
 
@@ -1590,12 +2282,23 @@ pub async fn similar_issues(
 ) -> R<Response> {
     let card = get_card(&state, id)?;
     let snap = state.store.snapshot();
-    let idx = state.search.index(&snap, &state.store.cards_dir);
+    let idx = state.search.index(&snap, &state.store.cards_dir).await;
     state.search.kick_vectors(snap.clone(), idx.clone());
     // 卡片号查不到 = 文件不在,get_card 已经 404 了
-    let title = card.meta.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let title = card
+        .meta
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     let mut text = format!("{title}\n{}", card.body);
-    text.truncate(text.char_indices().nth(6000).map(|(i, _)| i).unwrap_or(text.len()).min(text.len()));
+    text.truncate(
+        text.char_indices()
+            .nth(6000)
+            .map(|(i, _)| i)
+            .unwrap_or(text.len())
+            .min(text.len()),
+    );
     let mut opts = parse_search_opts(&q, text.trim(), Some(id))?;
     opts.q = &text;
     if q_get(&q, &["k", "limit"]).is_empty() {
@@ -1604,9 +2307,7 @@ pub async fn similar_issues(
     if opts.mode == "semantic" && !state.search.semantic_available(&idx) {
         return Err(AppError::new(503, "semantic index not ready"));
     }
-    let qv = idx
-        .doc_index(id)
-        .and_then(|di| idx.doc_mean_vector(di));
+    let qv = idx.doc_index(id).and_then(|di| idx.doc_mean_vector(di));
     let out = crate::search::search(&state.search, &idx, &opts, qv).await;
     let hits: Vec<Json> = out.hits.iter().map(|h| hit_json(&idx, h, &title)).collect();
     Ok(with_status(

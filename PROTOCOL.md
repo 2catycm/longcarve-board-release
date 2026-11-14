@@ -67,6 +67,8 @@ status: todo          # todo | doing | done | deferred | cancelled
 priority: P0          # P0 | P1 | P2
 mode: mixed           # experiment(要实验) | text_simple(写作·简单) |
                       # text_tradeoff(写作·取舍) | mixed(实验+写作)
+kind: paper           # 需求类型(可选): paper(论文需求,默认) | dev(开发需求,不进看板) |
+                      # doc(知识文档,不是任务,不参与进度统计,在「知识文档」视图查看)
 section: intro        # 论文部位(可选): abstract | intro | related_work | method |
                       # experiments | conclusion | appendix | figures | global
 gtd: next             # inbox | next | waiting | someday
@@ -108,19 +110,19 @@ cat <cards_dir>/00_advisor/158_*.md # 读一张卡
 
 ### 方式 B:REST API(前端和 agent 共用)
 
-启动(幂等,不要自己起 cargo/vite):
+启动(统一走 board.sh,幂等,不要自己起 cargo/vite):
 
 ```bash
-./board.sh up-api   # 只起后端 8787(agent 用这个)
-./board.sh up       # 后端 + 前端看板 http://127.0.0.1:5188
-./board.sh init     # 首次接入: 铺 BOARD.md 与示例卡
-./board.sh status   # 健康检查
-./board.sh build-rs # 重编 Rust 后端(改了 backend-rs/src 之后)
-./board.sh down     # 停止
+./board.sh up           # 起后端 8787 + 前端看板 5188(默认 0.0.0.0 局域网可访问)
+./board.sh init         # 首次接入: 铺 BOARD.md 与示例卡
+./board.sh status       # 健康探活与统计
+./board.sh restart-api  # 只重启 Rust 后端
+./board.sh build-rs     # 重编 Rust 后端
+./board.sh down         # 停止
 ```
 
 后端是 Rust(axum),没有 FastAPI 自带的 `/docs`,端点速查就看下面这张表
-(前端也有一个「文档」页)。Base URL `http://127.0.0.1:8787`:
+(前端也有一个「文档」页)。Base URL 本机 `http://127.0.0.1:8787`,局域网用 `http://<本机IP>:8787`(服务默认监听 `0.0.0.0`):
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -214,7 +216,7 @@ ollama 不可用时自动降级为 BM25,响应 `mode` 字段说明实际用了�
 
 ```bash
 BOARD=http://127.0.0.1:8787
-./board.sh up-api                                        # 0) 确保后端在线
+./board.sh up                                           # 0) 确保后端在线
 
 # 0.5) 开工前先检索: 这件事以前定过吗?
 curl -sG "$BOARD/api/search" --data-urlencode "q=<任务关键词>" -d status=done -d k=5

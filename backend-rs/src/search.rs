@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value as Json};
+use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 
 use crate::store::Snapshot;
@@ -71,7 +71,13 @@ fn tokenize(text: &str) -> Vec<String> {
     let mut cjk: Vec<char> = Vec::new();
 
     fn flush_latin(latin: &mut String, out: &mut Vec<String>) {
-        if latin.len() > 1 || latin.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
+        if latin.len() > 1
+            || latin
+                .chars()
+                .next()
+                .map(|c| c.is_ascii_digit())
+                .unwrap_or(false)
+        {
             out.push(std::mem::take(latin));
         } else {
             latin.clear();
@@ -203,7 +209,15 @@ fn index_text(card: &crate::model::Card) -> String {
         s.push_str(&title);
         s.push('\n');
     }
-    for k in ["kind", "priority", "section", "milestone", "status", "mode", "group"] {
+    for k in [
+        "kind",
+        "priority",
+        "section",
+        "milestone",
+        "status",
+        "mode",
+        "group",
+    ] {
         let v = str_field(card, k, "");
         if !v.is_empty() && k != "group" {
             s.push_str(&v);
@@ -227,7 +241,9 @@ pub fn build_index(snap: &Snapshot, cards_dir: &Path) -> Index {
     let mut chunks: Vec<Vec<String>> = Vec::with_capacity(n);
 
     for id in snap.order.iter() {
-        let Some(card) = snap.cards.get(id) else { continue };
+        let Some(card) = snap.cards.get(id) else {
+            continue;
+        };
         let text = index_text(card);
         let toks = tokenize(&text);
         let mut tf: HashMap<&str, f32> = HashMap::new();
@@ -247,7 +263,10 @@ pub fn build_index(snap: &Snapshot, cards_dir: &Path) -> Index {
             postings.entry(t.to_string()).or_default().push((di32, w));
         }
         // 卡片号也进倒排: 搜 "#524" 与正文里出现 524 的卡都能被词法路看到
-        postings.entry(format!("#{}", card.id)).or_default().push((di32, 1.0));
+        postings
+            .entry(format!("#{}", card.id))
+            .or_default()
+            .push((di32, 1.0));
         by_id.insert(card.id, di32);
         docs.push(DocMeta {
             id: card.id,
@@ -268,7 +287,11 @@ pub fn build_index(snap: &Snapshot, cards_dir: &Path) -> Index {
             text: format!("{}\n{}", str_field(card, "title", ""), card.body),
             len: dl as u32,
         });
-        chunks.push(chunk_text(&format!("{}\n{}", str_field(card, "title", ""), card.body)));
+        chunks.push(chunk_text(&format!(
+            "{}\n{}",
+            str_field(card, "title", ""),
+            card.body
+        )));
     }
 
     let mut post_counts: HashMap<String, u32> = HashMap::with_capacity(postings.len());
@@ -279,7 +302,11 @@ pub fn build_index(snap: &Snapshot, cards_dir: &Path) -> Index {
     for d in &docs {
         total += d.len as f32;
     }
-    let avgdl = if docs.is_empty() { 0.0 } else { total / docs.len() as f32 };
+    let avgdl = if docs.is_empty() {
+        0.0
+    } else {
+        total / docs.len() as f32
+    };
     Index {
         fingerprint: snap.fingerprint.clone(),
         docs,
@@ -325,7 +352,9 @@ impl Index {
         }
         let mut scores = vec![0f32; n];
         for t in toks {
-            let Some(post) = self.postings.get(t) else { continue };
+            let Some(post) = self.postings.get(t) else {
+                continue;
+            };
             let df = *self.post_counts.get(t).unwrap_or(&1) as f32;
             let idf = ((n as f32 - df + 0.5) / (df + 0.5) + 1.0).ln();
             for (d, w) in post {
@@ -367,7 +396,10 @@ impl Index {
 
     fn vector_count(&self) -> usize {
         match self.vectors.read() {
-            Ok(v) => v.as_ref().map(|vs| vs.iter().filter(|x| x.is_some()).count()).unwrap_or(0),
+            Ok(v) => v
+                .as_ref()
+                .map(|vs| vs.iter().filter(|x| x.is_some()).count())
+                .unwrap_or(0),
             Err(_) => 0,
         }
     }
@@ -382,7 +414,9 @@ impl Index {
             Ok(g) => g,
             Err(_) => return Vec::new(),
         };
-        let Some(vecs) = guard.as_ref() else { return Vec::new() };
+        let Some(vecs) = guard.as_ref() else {
+            return Vec::new();
+        };
         let mut out = Vec::with_capacity(self.docs.len());
         for (i, doc_vecs) in vecs.iter().enumerate() {
             let Some(chunks) = doc_vecs else { continue };
@@ -400,7 +434,10 @@ impl Index {
             }
             if best > f32::MIN {
                 let mean = sum / chunks.len().max(1) as f32;
-                out.push((i as u32, best * SEM_MAX_WEIGHT + mean * (1.0 - SEM_MAX_WEIGHT)));
+                out.push((
+                    i as u32,
+                    best * SEM_MAX_WEIGHT + mean * (1.0 - SEM_MAX_WEIGHT),
+                ));
             }
         }
         out.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
@@ -504,7 +541,10 @@ impl Embedder {
             if !resp.status().is_success() {
                 let code = resp.status();
                 let body = resp.text().await.unwrap_or_default();
-                return Err(format!("embed http {code}: {}", body.chars().take(300).collect::<String>()));
+                return Err(format!(
+                    "embed http {code}: {}",
+                    body.chars().take(300).collect::<String>()
+                ));
             }
             let v: Json = resp.json().await.map_err(|e| format!("embed json: {e}"))?;
             let arr = v["data"]
@@ -515,7 +555,12 @@ impl Embedder {
                 let e = item["embedding"]
                     .as_array()
                     .ok_or_else(|| "embedding not an array".to_string())?;
-                out.push(normalize(e.iter().filter_map(|x| x.as_f64()).map(|f| f as f32).collect()));
+                out.push(normalize(
+                    e.iter()
+                        .filter_map(|x| x.as_f64())
+                        .map(|f| f as f32)
+                        .collect(),
+                ));
             }
             return Ok(out);
         }
@@ -531,7 +576,10 @@ impl Embedder {
         if !resp.status().is_success() {
             let code = resp.status();
             let body = resp.text().await.unwrap_or_default();
-            return Err(format!("embed http {code}: {}", body.chars().take(300).collect::<String>()));
+            return Err(format!(
+                "embed http {code}: {}",
+                body.chars().take(300).collect::<String>()
+            ));
         }
         let v: Json = resp.json().await.map_err(|e| format!("embed json: {e}"))?;
         let arr = v["embeddings"]
@@ -543,7 +591,12 @@ impl Embedder {
             let e = item
                 .as_array()
                 .ok_or_else(|| "embedding not an array".to_string())?;
-            out.push(normalize(e.iter().filter_map(|x| x.as_f64()).map(|f| f as f32).collect()));
+            out.push(normalize(
+                e.iter()
+                    .filter_map(|x| x.as_f64())
+                    .map(|f| f as f32)
+                    .collect(),
+            ));
         }
         Ok(out)
     }
@@ -631,7 +684,11 @@ impl VecCache {
                 }
             }
         }
-        Self { path, map, dirty: false }
+        Self {
+            path,
+            map,
+            dirty: false,
+        }
     }
 
     fn save(&mut self) {
@@ -680,6 +737,16 @@ pub struct Engine {
     pub index_dir: PathBuf,
     pub embedder: Embedder,
     idxs: RwLock<Vec<Arc<Index>>>,
+    /// 重建闸门(single-flight)。**必须存在**:
+    /// 索引重建是"检测到新 fingerprint 就在查询路径上现建",没有闸门时
+    /// 一批卡被改(git pull / 看板批量写)后并发的 N 个查询会各建一遍 ——
+    /// 2026-11-15 实测 2200 卡时 10 个并发查询分别耗 319/320/359/376/381/
+    /// 401/401/417/421/511 ms,而稳态单发只要 16 ms。有闸门后只有第一个真建,
+    /// 其余等它建完直接命中缓存(卡 #567)。
+    ///
+    /// 用 `tokio::sync::Mutex` 而不是 std 的: 等锁期间要让出线程,
+    /// 否则一次 320ms 的重建会把整个 worker 线程连同一串排队请求一起卡住。
+    build_gate: tokio::sync::Mutex<()>,
     warming: Mutex<HashSet<String>>,
     cache: Mutex<VecCache>,
     vectors_ready: AtomicBool,
@@ -697,6 +764,7 @@ impl Engine {
             index_dir,
             embedder: Embedder::from_env(),
             idxs: RwLock::new(Vec::new()),
+            build_gate: tokio::sync::Mutex::new(()),
             warming: Mutex::new(HashSet::new()),
             cache: Mutex::new(cache),
             vectors_ready: AtomicBool::new(false),
@@ -704,7 +772,14 @@ impl Engine {
     }
 
     /// 取当前 fingerprint 的索引;没有就现建(500 张卡量级只要几十毫秒)。
-    pub fn index(&self, snap: &Snapshot, cards_dir: &Path) -> Arc<Index> {
+    /// 缺失索引时用 single-flight 闸门，避免并发查询重复重建。
+    pub async fn index(&self, snap: &Snapshot, cards_dir: &Path) -> Arc<Index> {
+        if let Ok(g) = self.idxs.read() {
+            if let Some(i) = g.iter().find(|i| i.fingerprint == snap.fingerprint) {
+                return i.clone();
+            }
+        }
+        let _gate = self.build_gate.lock().await;
         if let Ok(g) = self.idxs.read() {
             if let Some(i) = g.iter().find(|i| i.fingerprint == snap.fingerprint) {
                 return i.clone();
@@ -729,7 +804,9 @@ impl Engine {
         }
         let fp = idx.fingerprint.clone();
         {
-            let Ok(mut w) = self.warming.lock() else { return };
+            let Ok(mut w) = self.warming.lock() else {
+                return;
+            };
             if !w.insert(fp.clone()) {
                 return; // 已经在跑
             }
@@ -758,7 +835,10 @@ impl Engine {
         let mut missing: Vec<(u32, usize, [u8; 32], String)> = Vec::new();
         let mut hashes: Vec<Vec<[u8; 32]>> = Vec::with_capacity(idx.chunks.len());
         {
-            let cache = self.cache.lock().map_err(|_| "cache poisoned".to_string())?;
+            let cache = self
+                .cache
+                .lock()
+                .map_err(|_| "cache poisoned".to_string())?;
             for (di, chunks) in idx.chunks.iter().enumerate() {
                 let mut ds = Vec::with_capacity(chunks.len());
                 for (ci, c) in chunks.iter().enumerate() {
@@ -777,7 +857,11 @@ impl Engine {
             let inputs: Vec<String> = batch.iter().map(|x| x.3.clone()).collect();
             let vs = self.embedder.embed(&inputs, "doc").await?;
             if vs.len() != batch.len() {
-                return Err(format!("embed returned {} vectors for {} inputs", vs.len(), batch.len()));
+                return Err(format!(
+                    "embed returned {} vectors for {} inputs",
+                    vs.len(),
+                    batch.len()
+                ));
             }
             for (b, v) in batch.iter().zip(vs) {
                 computed.push((b.2, v));
@@ -794,7 +878,10 @@ impl Engine {
         // 3) 组装 doc -> chunk 向量
         let mut out: Vec<Option<Vec<Vec<f32>>>> = Vec::with_capacity(hashes.len());
         {
-            let cache = self.cache.lock().map_err(|_| "cache poisoned".to_string())?;
+            let cache = self
+                .cache
+                .lock()
+                .map_err(|_| "cache poisoned".to_string())?;
             for ds in &hashes {
                 let mut vs = Vec::with_capacity(ds.len());
                 for h in ds {
@@ -869,7 +956,13 @@ impl Engine {
 
 fn sanitize(s: &str) -> String {
     s.chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect()
 }
 
@@ -985,18 +1078,26 @@ pub async fn search(
 
     let pool = (o.k * 8).max(60).min(idx.docs.len());
     let lex: Vec<(u32, f32)> = if want_bm25 {
-        idx.bm25(&tokens).into_iter().filter(|(d, _)| allowed(idx, *d, o)).take(pool).collect()
+        idx.bm25(&tokens)
+            .into_iter()
+            .filter(|(d, _)| allowed(idx, *d, o))
+            .take(pool)
+            .collect()
     } else {
         Vec::new()
     };
     let sem: Vec<(u32, f32)> = match &qv {
-        Some(v) if want_sem => {
-            idx.semantic(v).into_iter().filter(|(d, _)| allowed(idx, *d, o)).take(pool).collect()
-        }
+        Some(v) if want_sem => idx
+            .semantic(v)
+            .into_iter()
+            .filter(|(d, _)| allowed(idx, *d, o))
+            .take(pool)
+            .collect(),
         _ => Vec::new(),
     };
 
-    let bm25_rank: HashMap<u32, usize> = lex.iter().enumerate().map(|(i, (d, _))| (*d, i)).collect();
+    let bm25_rank: HashMap<u32, usize> =
+        lex.iter().enumerate().map(|(i, (d, _))| (*d, i)).collect();
     let sem_rank: HashMap<u32, usize> = sem.iter().enumerate().map(|(i, (d, _))| (*d, i)).collect();
     let bm25_score: HashMap<u32, f32> = lex.iter().copied().collect();
     let sem_score: HashMap<u32, f32> = sem.iter().copied().collect();
@@ -1027,7 +1128,10 @@ pub async fn search(
             if q_lc.chars().count() >= 2 && title_lc.contains(&q_lc) {
                 score += TITLE_PHRASE_BONUS;
             } else if !tokens.is_empty() {
-                let hits = tokens.iter().filter(|t| title_lc.contains(t.as_str())).count();
+                let hits = tokens
+                    .iter()
+                    .filter(|t| title_lc.contains(t.as_str()))
+                    .count();
                 score += TITLE_COVER_BONUS * (hits as f32 / tokens.len() as f32);
             }
             Hit {
@@ -1101,7 +1205,10 @@ fn is_wordlike(c: char) -> bool {
 pub fn snippet(text: &str, q: &str, max_chars: usize) -> (String, Vec<[usize; 2]>) {
     let toks = {
         let t = query_tokens(q);
-        let mut v: Vec<String> = t.into_iter().filter(|x| x.chars().count() >= 2 || x.starts_with('#')).collect();
+        let mut v: Vec<String> = t
+            .into_iter()
+            .filter(|x| x.chars().count() >= 2 || x.starts_with('#'))
+            .collect();
         v.truncate(12);
         v
     };

@@ -73,12 +73,32 @@ body {
 }
 .masthead .issue-line {
   font-family: var(--mono);
-  font-size: 10px;
-  letter-spacing: .18em;
-  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: .05em;
   color: var(--ink-soft);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  row-gap: 4px;
 }
-.deadline { color: var(--red); font-weight: 600; }
+.masthead .issue-line > * { flex-shrink: 0; }
+.masthead {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.deadline { color: var(--red); font-weight: 600; margin-left: 4px; }
+/* 顶部 ddl 倒计时进度条: 从上一关键日期到下一 ddl 走了多少 */
+.ddl-progress {
+  display: inline-block; vertical-align: middle; width: 120px; height: 6px;
+  margin-left: 8px; background: var(--line); border-radius: 3px; overflow: hidden;
+}
+.ddl-progress-fill {
+  display: block; height: 100%; background: var(--red);
+  transition: width .4s ease;
+}
+.ddl-progress-fill.overdue { background: #c0392b; animation: ddl-pulse 1.2s ease-in-out infinite; }
+@keyframes ddl-pulse { 0%,100% { opacity: 1 } 50% { opacity: .55 } }
 
 .progress-wrap { display: flex; align-items: center; gap: 10px; min-width: 250px; flex: 1; }
 .progress-bar {
@@ -785,6 +805,45 @@ a:hover { color: var(--red); }
   50% { opacity: .25; }
 }
 
+/* ---------------- 工作区切换器(联邦) ---------------- */
+/* 只读横幅: 和 sync-bar 一个家族,但用 archival blue 区分"这是浏览别的项目",
+   不是"后端出事了"(那是 amber)。 */
+.readonly-bar {
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 26px;
+  background: var(--blue-soft);
+  border-bottom: 1px solid var(--line);
+  color: var(--blue);
+  font-family: var(--mono); font-size: 12px;
+  letter-spacing: .03em;
+}
+.ws-switcher { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 2px 0; }
+.ws-item { display: inline-flex; align-items: center; gap: 2px; }
+.ws-chip {
+  font-family: var(--mono); font-size: 11.5px;
+  padding: 2px 9px; border-radius: 11px;
+  border: 1px solid var(--line); background: var(--card); color: var(--ink-soft);
+  cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+}
+.ws-chip:hover:not(:disabled) { border-color: var(--ink-soft); color: var(--ink); }
+.ws-chip.active { background: var(--ink); color: var(--card); border-color: var(--ink); }
+.ws-chip:disabled { opacity: .5; cursor: not-allowed; }
+.ws-unlock.unlocked { background: var(--green-soft); color: var(--green); border-color: var(--green); }
+.ws-item.offline .ws-chip { font-style: italic; }
+.ws-ext {
+  font-size: 12px; text-decoration: none; color: var(--blue);
+  padding: 1px 4px; border-radius: 6px;
+}
+.ws-ext:hover { background: var(--blue-soft); }
+/* 工作区色点: 每个关联项目一个固定色相,卡片编号前也用它,一眼看出卡属于哪个仓。
+   内置几个常见名字;新项目没匹配到就用通用蓝点,不影响功能。 */
+.ws-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  background: var(--blue); flex: none; display: inline-block; margin-right: 4px;
+}
+.ws-dot-iraser-lab { background: var(--purple); }
+
+
 .new-issue-bar {
   padding: 10px 26px;
   background: var(--paper-deep);
@@ -1295,6 +1354,101 @@ button.select-tool.on {
   padding: 2px 7px; word-break: break-all;
 }
 .docs-line .grow { flex: 1; min-width: 0; }
+
+/* AI 模型配置表单 */
+.ai-config-form { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; max-width: 560px; }
+.ai-config-form label { display: flex; flex-direction: column; gap: 4px; }
+.ai-config-form label span {
+  font-family: var(--mono); font-size: 11px; color: var(--ink-soft); letter-spacing: .06em;
+}
+.ai-config-form input {
+  font-family: var(--mono); font-size: 13px;
+  background: var(--paper-deep); border: 1px solid var(--line);
+  padding: 7px 9px; color: var(--ink); width: 100%;
+}
+.ai-config-form input:focus { outline: none; border-color: var(--ink-soft); }
+
+/* 论文 PDF 面板 */
+.papers { display: flex; flex-direction: column; height: calc(100vh - 160px); min-height: 480px; }
+.papers-bar { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+.papers-tab {
+  font-family: var(--mono); font-size: 12px; padding: 5px 12px;
+  background: var(--paper-deep); border: 1px solid var(--line); color: var(--ink-soft); cursor: pointer;
+}
+.papers-tab.on { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+.papers-body { display: flex; gap: 14px; flex: 1; min-height: 0; }
+.papers-viewer {
+  flex: 1; min-width: 320px; border: 1px solid var(--line); background: var(--paper-deep);
+  display: flex; flex-direction: column;
+  /* 可拉动: 右下角 resize 手柄,尺寸记 localStorage */
+  resize: both; overflow: auto; max-width: 100%;
+}
+.papers-viewer-head { display: flex; justify-content: space-between; align-items: center; padding: 4px 8px; border-bottom: 1px solid var(--line); font-size: 11px; gap: 8px; }
+.papers-viewer-head > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.papers-iframe-wrap { position: relative; flex: 1; min-height: 0; display: flex; }
+.papers-iframe { width: 100%; flex: 1; border: none; display: block; transition: opacity .3s ease; }
+.pdf-loading, .loading-wrap {
+  position: absolute; inset: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 12px; z-index: 2;
+  background: var(--paper-deep);
+}
+.loading-wrap { position: static; min-height: 300px; }
+.spinner {
+  width: 32px; height: 32px; border: 3px solid var(--line);
+  border-top-color: var(--red); border-radius: 50%;
+  animation: spin .8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+.papers-side { flex: 0 0 300px; display: flex; flex-direction: column; gap: 8px; }
+.papers-side h3 { margin: 0; }
+.papers-side textarea {
+  font-family: inherit; font-size: 13px; min-height: 120px; resize: vertical;
+  background: var(--paper-deep); border: 1px solid var(--line); padding: 8px; color: var(--ink);
+}
+@media (max-width: 900px) {
+  .papers-body { flex-direction: column; }
+  .papers-side { flex: 0 0 auto; }
+}
+
+/* 论文审阅: 路径编辑 + 部位选择 + 已有 issue */
+.papers-pathedit { margin-bottom: 8px; font-size: 12px; }
+.papers-paths-toggle {
+  background: none; border: none; cursor: pointer; color: var(--ink-soft);
+  font-family: var(--mono); font-size: 11px; padding: 2px 0; display: flex; gap: 6px; align-items: center;
+}
+.papers-paths-toggle:hover { color: var(--ink); }
+.papers-paths { display: flex; flex-direction: column; gap: 4px; padding: 6px 0 2px 14px; }
+.papers-pathrow code { font-family: var(--mono); font-size: 11px; background: var(--paper-deep); padding: 2px 6px; word-break: break-all; }
+.papers-patharea { font-family: var(--mono); font-size: 12px; min-height: 80px; background: var(--paper-deep); border: 1px solid var(--line); padding: 6px; color: var(--ink); }
+.papers-seclabel { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.papers-seclabel select { font-family: var(--mono); font-size: 12px; padding: 4px 8px; background: var(--paper-deep); border: 1px solid var(--line); color: var(--ink); }
+.papers-existing { border: 1px solid var(--line); background: var(--paper-deep); padding: 8px; margin-bottom: 10px; max-height: 200px; overflow-y: auto; }
+.papers-existing ul { margin: 4px 0 0; padding: 0; list-style: none; }
+.papers-existing li { margin: 3px 0; font-size: 12px; }
+.linkish { background: none; border: none; color: var(--ink); text-align: left; cursor: pointer; padding: 0; font-size: 12px; text-decoration: underline dotted; }
+.linkish:hover { color: var(--accent, #a33); }
+
+
+/* 编号冲突横幅 */
+.conflict-bar {
+  background: #fff4f4; border: 1px solid #e3b0b0; color: #7a2222;
+  padding: 10px 14px; margin-bottom: 12px; font-size: 13px;
+}
+.conflict-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-weight: 600; }
+.conflict-head button, .conflict-id button {
+  font-size: 12px; padding: 4px 10px; cursor: pointer;
+  border: 1px solid #c77; background: #fff; color: #7a2222;
+}
+.conflict-head button.primary { background: #a33; color: #fff; border-color: #a33; }
+.conflict-group { margin-top: 8px; border-top: 1px dashed #e3b0b0; padding-top: 6px; }
+.conflict-id { display: flex; align-items: center; gap: 10px; font-family: var(--mono); }
+.conflict-group ul { margin: 4px 0 0; padding-left: 18px; }
+.conflict-group li.kept { color: #2a6a2a; }
+.conflict-group li.dupe { color: #7a2222; }
+.conflict-group code { background: rgba(0,0,0,.05); padding: 1px 5px; }
+
+
+
 .docs-note {
   font-size: 12.5px; line-height: 1.7; color: var(--ink-soft);
   border-left: 3px solid var(--line); padding: 2px 0 2px 10px; margin-top: 4px;
@@ -1477,3 +1631,41 @@ button.fold-all { font-family: var(--serif); font-size: 12px; padding: 4px 10px;
   .undo-toast { bottom: 140px; }
   .field-row label { min-width: 48px; }
 }
+
+/* ── mermaid 流程图 (实验卡/算法卡数据链路图) ──────────────── */
+.mermaid-pending { margin: 0.8em 0; padding: 14px; background: #0f1017; border: 1px solid rgba(200,164,77,.25); border-radius: 8px; overflow-x: auto; text-align: center; }
+.mermaid-pending.mermaid-done { background: #0f1017; }
+.mermaid-pending svg { max-width: 100%; height: auto; }
+.mermaid-src-tag { font-size: 10.5px; color: #c8a44d; text-align: left; margin-bottom: 6px; font-family: var(--mono, monospace); }
+.mermaid-src { text-align: left; color: #cfcabb; font-size: 11.5px; white-space: pre-wrap; margin: 0; background: none; }
+.mermaid-err { background: #2a1416; color: #f0b0b0; padding: 10px; border-radius: 6px; font-size: 11px; white-space: pre-wrap; text-align: left; }
+
+/* ── LaTeX 伪代码 (pseudocode.js 渲染的算法块) ──────────────── */
+.pseudocode-pending { margin: 0.8em 0; padding: 14px 16px; background: #0f1017; border: 1px solid rgba(200,164,77,.25); border-radius: 8px; overflow-x: auto; }
+.pseudocode-pending.pseudocode-done { color: #e8e6df; }
+/* pseudocode.js 默认深色文字(浅底设计); 看板是暗色主题, 强制改成浅色文字 */
+.pseudocode-pending .ps-root,
+.pseudocode-pending .ps-algorithm { color: #e8e6df; font-size: 13px; }
+.pseudocode-pending .ps-algorithm.with-caption .ps-line.ps-caption { color: #c8a44d; border-bottom: 1px solid rgba(200,164,77,.3); }
+.pseudocode-pending .ps-keyword { color: #c8a44d; font-weight: 700; }
+.pseudocode-pending .ps-comment { color: #8a8676; }
+.pseudocode-pending .ps-linenum { color: #6b6a5e; }
+.pseudocode-pending .katex { color: #e8e6df; }
+.pseudocode-src-tag { font-size: 10.5px; color: #c8a44d; margin-bottom: 6px; font-family: var(--mono, monospace); }
+.pseudocode-src { color: #cfcabb; font-size: 11.5px; white-space: pre-wrap; margin: 0; background: none; }
+.pseudocode-err { background: #2a1416; color: #f0b0b0; padding: 10px; border-radius: 6px; font-size: 11px; white-space: pre-wrap; }
+
+
+/* ── 知识文档视图 (kind=doc) ────────────── */
+.knowledge-view { display: flex; flex-direction: column; gap: 12px; }
+.kb-summary { font-size: 13px; color: var(--ink-soft); padding: 2px 4px; }
+.kb-summary .muted { margin-left: 4px; }
+.kb-row { display: flex; align-items: center; gap: 10px; padding: 9px 14px; border-bottom: 1px dashed var(--line); cursor: pointer; }
+.kb-row:last-child { border-bottom: 0; }
+.kb-row:hover { background: var(--paper-deep); }
+.kb-title { flex: 1; min-width: 0; color: var(--ink); font-size: 13.5px; line-height: 1.45; }
+.kb-meta { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.kb-row-stale .kb-title { text-decoration: line-through; text-decoration-color: var(--red); color: var(--ink-soft); }
+.kb-st-valid { color: var(--green); }
+.kb-st-drafting { color: var(--amber); }
+.kb-st-stale { color: var(--red); }

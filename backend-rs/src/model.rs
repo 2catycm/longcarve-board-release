@@ -28,11 +28,21 @@ pub const VALID_ORIGIN: [&str; 9] = [
     "agent_self_check",
 ];
 pub const DEFAULT_ORIGIN: &str = "agent";
-pub const VALID_KIND: [&str; 2] = ["paper", "dev"];
+// kind 第三档 doc = 知识文档(算法定义等共享知识): 不进看板任务列/任务队列,
+// 在前端「知识文档」视图按文档生命周期展示(done=定稿在任, rejected=已过期被新文档取代)
+pub const VALID_KIND: [&str; 3] = ["paper", "dev", "doc"];
 pub const DEFAULT_KIND: &str = "paper";
 pub const VALID_SECTIONS: [&str; 10] = [
-    "abstract", "intro", "related_work", "method", "experiments", "conclusion", "appendix",
-    "figures", "global", "none",
+    "abstract",
+    "intro",
+    "related_work",
+    "method",
+    "experiments",
+    "conclusion",
+    "appendix",
+    "figures",
+    "global",
+    "none",
 ];
 pub const HUMAN_ORIGINS: [&str; 6] = [
     "human_l1",
@@ -62,9 +72,30 @@ pub const DEFAULT_GROUP: &str = "90_inbox";
 /// frontmatter 字段写入顺序(与 Python META_ORDER 一致,纯为可读性)
 // 注意是定长数组: 加字段要把上面的 24 一起改,否则编译不过
 pub const META_ORDER: [&str; 24] = [
-    "id", "title", "status", "priority", "kind", "origin", "mode", "section", "gtd", "order",
-    "verdict", "requires_commit", "commit_pending", "milestone", "due", "due_at", "parent",
-    "depends_on", "source", "creator", "created", "updated", "done", "commits",
+    "id",
+    "title",
+    "status",
+    "priority",
+    "kind",
+    "origin",
+    "mode",
+    "section",
+    "gtd",
+    "order",
+    "verdict",
+    "requires_commit",
+    "commit_pending",
+    "milestone",
+    "due",
+    "due_at",
+    "parent",
+    "depends_on",
+    "source",
+    "creator",
+    "created",
+    "updated",
+    "done",
+    "commits",
 ];
 
 /// 默认排序下的名次(BOARD.md 缺席时用)。
@@ -159,7 +190,12 @@ pub fn parse_card(path: &Path) -> Option<Card> {
     let (fm, body) = split_frontmatter(&text)?;
     let meta: Mapping = serde_yaml::from_str(&fm).ok()?;
     let id = meta.get("id").and_then(|v| as_i64(v))?;
-    Some(Card { id, meta, body, path: path.to_path_buf() })
+    Some(Card {
+        id,
+        meta,
+        body,
+        path: path.to_path_buf(),
+    })
 }
 
 pub fn dump_card(card: &Card) -> String {

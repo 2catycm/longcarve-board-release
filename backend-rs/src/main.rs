@@ -25,8 +25,8 @@ mod yamlutil;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use axum::routing::{delete, get, post};
 use axum::Router;
+use axum::routing::{delete, get, post};
 use tower_http::cors::CorsLayer;
 
 use handlers::AppState;
@@ -59,7 +59,10 @@ pub fn repo_root() -> PathBuf {
             break;
         }
     }
-    board.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."))
+    board
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 #[tokio::main]
@@ -102,7 +105,12 @@ async fn main() {
 
     let focus_path = std::env::var("BOARD_FOCUS_FILE")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| cards_dir.parent().unwrap_or(&root).join(".board_focus.json"));
+        .unwrap_or_else(|_| {
+            cards_dir
+                .parent()
+                .unwrap_or(&root)
+                .join(".board_focus.json")
+        });
 
     let state = Arc::new(AppState {
         store: Arc::new(store::Store::new(cards_dir.clone())),
@@ -112,6 +120,9 @@ async fn main() {
         search: Arc::new(search::Engine::new(&cards_dir)),
     });
 
+    // 联邦工作区通过运行时清单发现本机 API 地址；不影响卡片和时间线数据。
+    write_runtime_manifest(&root, &host, port);
+
     // 启动即在后台把 BM25 + 向量索引建好: 第一次搜索就能用混合检索。
     // 之后每 60 秒对一次 fingerprint,人/agent 改过的卡不必等下一次查询才进语义索引。
     // 不 await —— ollama 没起时这里会失败,但检索会自动落到 BM25,不能拖慢启动。
@@ -120,7 +131,7 @@ async fn main() {
         tokio::spawn(async move {
             loop {
                 let snap = st.store.snapshot();
-                let idx = st.search.index(&snap, &st.store.cards_dir);
+                let idx = st.search.index(&snap, &st.store.cards_dir).await;
                 st.search.kick_vectors(snap.clone(), idx);
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
             }
@@ -130,24 +141,47 @@ async fn main() {
     let app = Router::new()
         .route("/api/review/workspace", get(review::workspace))
         .route("/api/review/comments", post(review::comment))
-        .route("/api/review/comments/{id}", axum::routing::patch(review::patch))
-        .route("/api/review/cards/{id}", axum::routing::patch(review::patch_card))
+        .route(
+            "/api/review/comments/{id}",
+            axum::routing::patch(review::patch),
+        )
+        .route(
+            "/api/review/cards/{id}",
+            axum::routing::patch(review::patch_card),
+        )
         .route("/api/review/import", post(review::import))
         .route("/api/review/meta", get(review::meta))
         .route("/api/review/translate", post(review::translate))
-        .route("/api/issues", get(handlers::list_issues).post(handlers::create_issue))
+        .route(
+            "/api/issues",
+            get(handlers::list_issues).post(handlers::create_issue),
+        )
         .route(
             "/api/issues/{id}",
-            get(handlers::get_issue).patch(handlers::patch_issue).delete(handlers::delete_issue),
+            get(handlers::get_issue)
+                .patch(handlers::patch_issue)
+                .delete(handlers::delete_issue),
         )
         .route("/api/issues/{id}/raw", get(handlers::get_issue_raw))
         .route("/api/issues/{id}/toggle", post(handlers::toggle_issue))
-        .route("/api/issues/{id}/dependencies", post(handlers::add_dependency))
-        .route("/api/issues/{id}/dependencies/{dep}", delete(handlers::remove_dependency))
+        .route(
+            "/api/issues/{id}/dependencies",
+            post(handlers::add_dependency),
+        )
+        .route(
+            "/api/issues/{id}/dependencies/{dep}",
+            delete(handlers::remove_dependency),
+        )
         .route("/api/issues/{id}/commits", post(handlers::link_commit))
-        .route("/api/issues/{id}/commits/{sha}", delete(handlers::unlink_commit))
+        .route(
+            "/api/issues/{id}/commits/{sha}",
+            delete(handlers::unlink_commit),
+        )
         .route("/api/issues/{id}/ai/enrich", post(handlers::enrich_issue))
-        .route("/api/issues/{id}/ai/enrich/stream", post(handlers::enrich_issue_stream))
+        .route(
+            "/api/issues/{id}/ai/enrich/stream",
+            post(handlers::enrich_issue_stream),
+        )
         .route(
             "/api/issues/{id}/ai-commit",
             post(handlers::start_ai_commit).get(handlers::ai_commit_status),
@@ -155,10 +189,15 @@ async fn main() {
         .route("/api/ai-commit/batch", post(handlers::batch_ai_commit))
         .route("/api/ai-commit", get(handlers::ai_commit_jobs))
         .route("/api/ai-commit/{job_id}", get(handlers::ai_commit_job))
-        .route("/api/timelines", get(handlers::list_timelines).post(handlers::create_timeline))
+        .route(
+            "/api/timelines",
+            get(handlers::list_timelines).post(handlers::create_timeline),
+        )
         .route(
             "/api/timelines/{id}",
-            get(handlers::get_timeline).patch(handlers::patch_timeline).delete(handlers::delete_timeline),
+            get(handlers::get_timeline)
+                .patch(handlers::patch_timeline)
+                .delete(handlers::delete_timeline),
         )
         .route("/api/next", get(handlers::next_issues))
         // 检索: BM25 + 向量混合。改检索逻辑看 src/search.rs。
@@ -167,6 +206,14 @@ async fn main() {
         .route("/api/issues/{id}/similar", get(handlers::similar_issues))
         // 看板自身的抬头 / 副标 / 来源排序 / 外部论文关键词(读 BOARD.md)
         .route("/api/board", get(handlers::board))
+        // AI 配置、关联项目联邦、编号冲突修复: IRASER 的非侵入式补充能力。
+        .route(
+            "/api/ai-config",
+            get(handlers::get_ai_config).put(handlers::put_ai_config),
+        )
+        .route("/api/related", get(handlers::related))
+        .route("/api/conflicts/resolve", post(handlers::resolve_conflict))
+        // 论文预览保持 88 已验证的只读白名单实现。
         .route("/api/papers", get(papers::list))
         .route("/api/papers/file", get(papers::file))
         .route("/api/groups", get(handlers::groups))
@@ -183,7 +230,45 @@ async fn main() {
         .layer(CorsLayer::permissive());
 
     let addr = format!("{}:{}", host, port);
-    println!("board-rs listening on http://{} (cards: {})", addr, cards_dir.display());
-    let listener = tokio::net::TcpListener::bind(&addr).await.expect("bind failed");
+    println!(
+        "board-rs listening on http://{} (cards: {})",
+        addr,
+        cards_dir.display()
+    );
+    let listener = tokio::net::TcpListener::bind(&addr)
+        .await
+        .expect("bind failed");
     axum::serve(listener, app).await.expect("serve failed");
+}
+
+/// 把本看板后端的运行时坐标写到 `<repo_root>/revision_plan/.board_runtime.json`。
+///
+/// 关联项目的看板读这份文件来发现「对方后端此刻在哪」(host:port),从而把列表/建卡
+/// 请求直接发过去。host 若绑在 0.0.0.0,对发现方没意义 —— 写回环 127.0.0.1,反正
+/// 关联项目都在同一台机器上(靠 external_input 软链聚合)。
+fn write_runtime_manifest(root: &std::path::Path, host: &str, port: u16) {
+    let reachable_host = if host == "0.0.0.0" || host.is_empty() {
+        "127.0.0.1"
+    } else {
+        host
+    };
+    let started_at = chrono::Local::now().to_rfc3339();
+    let manifest = serde_json::json!({
+        "host": reachable_host,
+        "port": port,
+        "pid": std::process::id(),
+        "repo_root": root.to_string_lossy(),
+        "api_base": format!("http://{}:{}", reachable_host, port),
+        "started_at": started_at,
+    });
+    let dir = root.join("revision_plan");
+    if !dir.is_dir() {
+        return; // 没有 revision_plan 的裸克隆: 没人会来发现它,跳过
+    }
+    let path = dir.join(".board_runtime.json");
+    if let Ok(text) = serde_json::to_string_pretty(&manifest) {
+        if let Err(e) = std::fs::write(&path, text) {
+            eprintln!("warn: 写运行时清单失败 {}: {}", path.display(), e);
+        }
+    }
 }

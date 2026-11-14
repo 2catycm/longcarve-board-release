@@ -1,9 +1,9 @@
 //! AI 补全/改写 —— 原先对应 Python `app/ai_fill.py`,该实现已于 2026-09-26 归档
 //! (早先的 Python 实现在 deprecated/backend_python_20260805/,端点语义一致,已归档)。
-//! 配置优先级: BOARD_AI_* 环境变量 > ~/.codewhale(IDE 正在用的模型) > ANTHROPIC_*。
+//! 配置优先级: BOARD_AI_* 环境变量 > 前端配置文件(.board_ai_config.json) > ~/.codewhale(IDE 正在用的模型) > ANTHROPIC_*。
 use std::time::Duration;
 
-use serde_json::{json, Value as Json};
+use serde_json::{Value as Json, json};
 
 pub const DEFAULT_MODEL: &str = "DeepSeek-V4-Flash-0731";
 
@@ -16,11 +16,59 @@ pub struct AiConfig {
     pub read_timeout: u64,
 }
 
+/// 前端可写的 AI 配置文件路径: `<repo_root>/revision_plan/.board_ai_config.json`。
+/// 不进 git(含 key),与 .board_focus.json / .board_runtime.json 同目录。
+pub fn config_file_path() -> std::path::PathBuf {
+    if let Ok(v) = std::env::var("BOARD_AI_CONFIG_FILE") {
+        return std::path::PathBuf::from(v);
+    }
+    crate::repo_root()
+        .join("revision_plan")
+        .join(".board_ai_config.json")
+}
+
+/// 读前端配置文件(base_url / key / model),文件不存在或损坏都返回空串。
+fn file_config() -> (String, String, String) {
+    let text = match std::fs::read_to_string(config_file_path()) {
+        Ok(t) => t,
+        Err(_) => return (String::new(), String::new(), String::new()),
+    };
+    let doc: Json = match serde_json::from_str(&text) {
+        Ok(d) => d,
+        Err(_) => return (String::new(), String::new(), String::new()),
+    };
+    let get = |k: &str| {
+        doc.get(k)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    (
+        get("base_url").trim_end_matches('/').to_string(),
+        get("key"),
+        get("model"),
+    )
+}
+
 pub fn config() -> AiConfig {
     let base = std::env::var("BOARD_AI_BASE_URL").unwrap_or_default();
     let key = std::env::var("BOARD_AI_KEY").unwrap_or_default();
     let model = std::env::var("BOARD_AI_MODEL").unwrap_or_default();
     let (mut base, mut key, mut model) = (base, key, model);
+    // 前端配置文件(优先于 codewhale / anthropic,低于显式环境变量)
+    if base.is_empty() || key.is_empty() || model.is_empty() {
+        let (fb, fk, fm) = file_config();
+        if base.is_empty() {
+            base = fb;
+        }
+        if key.is_empty() {
+            key = fk;
+        }
+        if model.is_empty() {
+            model = fm;
+        }
+    }
     if base.is_empty() || key.is_empty() {
         let (cb, ck, cm) = codewhale_config();
         if base.is_empty() {
@@ -35,7 +83,10 @@ pub fn config() -> AiConfig {
     }
     if base.is_empty() || key.is_empty() {
         if base.is_empty() {
-            base = std::env::var("ANTHROPIC_BASE_URL").unwrap_or_default().trim_end_matches('/').to_string();
+            base = std::env::var("ANTHROPIC_BASE_URL")
+                .unwrap_or_default()
+                .trim_end_matches('/')
+                .to_string();
         }
         if key.is_empty() {
             key = std::env::var("ANTHROPIC_API_KEY").unwrap_or_default();
@@ -44,16 +95,27 @@ pub fn config() -> AiConfig {
     AiConfig {
         base,
         key,
-        model: if model.is_empty() { DEFAULT_MODEL.to_string() } else { model },
-        conn_timeout: std::env::var("BOARD_AI_CONNECT_TIMEOUT").ok().and_then(|s| s.parse().ok()).unwrap_or(8),
-        read_timeout: std::env::var("BOARD_AI_TIMEOUT").ok().and_then(|s| s.parse().ok()).unwrap_or(60),
+        model: if model.is_empty() {
+            DEFAULT_MODEL.to_string()
+        } else {
+            model
+        },
+        conn_timeout: std::env::var("BOARD_AI_CONNECT_TIMEOUT")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(8),
+        read_timeout: std::env::var("BOARD_AI_TIMEOUT")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(60),
     }
 }
 
 /// 极简 TOML 读取: 只认 `provider = "x"` 与 `[providers.x]` 段里的 base_url / model。
 fn codewhale_config() -> (String, String, String) {
     let home = std::env::var("HOME").unwrap_or_default();
-    let cfg = std::fs::read_to_string(format!("{}/.codewhale/config.toml", home)).unwrap_or_default();
+    let cfg =
+        std::fs::read_to_string(format!("{}/.codewhale/config.toml", home)).unwrap_or_default();
     let mut provider = String::from("openai");
     let mut base = String::new();
     let mut model = String::new();
@@ -94,11 +156,20 @@ fn read_secret(provider: &str) -> String {
         Ok(d) => d,
         Err(_) => return String::new(),
     };
-    let entries = data.get("entries").and_then(|v| v.as_object()).cloned().unwrap_or_default();
+    let entries = data
+        .get("entries")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
     if let Some(v) = entries.get(provider).and_then(|x| x.as_str()) {
         return v.to_string();
     }
-    entries.values().filter_map(|v| v.as_str()).next().unwrap_or("").to_string()
+    entries
+        .values()
+        .filter_map(|v| v.as_str())
+        .next()
+        .unwrap_or("")
+        .to_string()
 }
 
 fn endpoint(base: &str) -> String {
@@ -136,7 +207,14 @@ fn http_error(code: u16, body: &str) -> String {
 
 /// TCP 预检: 连不上就立刻失败,不等读取超时(走代理时不探)。
 pub async fn preflight(base: &str, conn_timeout: u64) -> Result<(), String> {
-    for k in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"] {
+    for k in [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ] {
         if std::env::var(k).map(|v| !v.is_empty()).unwrap_or(false) {
             return Ok(());
         }
@@ -157,8 +235,14 @@ pub async fn preflight(base: &str, conn_timeout: u64) -> Result<(), String> {
     .await
     {
         Ok(Ok(_)) => Ok(()),
-        Ok(Err(e)) => Err(format!("连不上模型服务 {}:{} ({})。检查 BOARD_AI_BASE_URL 是否正确、网络/代理是否通", host, port, e)),
-        Err(_) => Err(format!("连不上模型服务 {}:{} (连接超时)。检查 BOARD_AI_BASE_URL 是否正确、网络/代理是否通", host, port)),
+        Ok(Err(e)) => Err(format!(
+            "连不上模型服务 {}:{} ({})。检查 BOARD_AI_BASE_URL 是否正确、网络/代理是否通",
+            host, port, e
+        )),
+        Err(_) => Err(format!(
+            "连不上模型服务 {}:{} (连接超时)。检查 BOARD_AI_BASE_URL 是否正确、网络/代理是否通",
+            host, port
+        )),
     }
 }
 
@@ -181,15 +265,24 @@ pub async fn chat_once(messages: Vec<Json>) -> Result<String, String> {
     let resp = match resp {
         Ok(r) => r,
         Err(e) => {
-            return Err(format!("模型接口不可用: {}(检查 BOARD_AI_BASE_URL 与网络/代理)", e));
+            return Err(format!(
+                "模型接口不可用: {}(检查 BOARD_AI_BASE_URL 与网络/代理)",
+                e
+            ));
         }
     };
     if !resp.status().is_success() {
         let code = resp.status().as_u16();
         let text = resp.text().await.unwrap_or_default();
-        return Err(http_error(code, &text.chars().take(300).collect::<String>()));
+        return Err(http_error(
+            code,
+            &text.chars().take(300).collect::<String>(),
+        ));
     }
-    let payload: Json = resp.json().await.map_err(|e| format!("模型返回格式异常: {}", e))?;
+    let payload: Json = resp
+        .json()
+        .await
+        .map_err(|e| format!("模型返回格式异常: {}", e))?;
     payload
         .get("choices")
         .and_then(|c| c.get(0))
@@ -197,7 +290,12 @@ pub async fn chat_once(messages: Vec<Json>) -> Result<String, String> {
         .and_then(|m| m.get("content"))
         .and_then(|c| c.as_str())
         .map(|s| s.to_string())
-        .ok_or_else(|| format!("模型返回格式异常: {}", payload.to_string().chars().take(300).collect::<String>()))
+        .ok_or_else(|| {
+            format!(
+                "模型返回格式异常: {}",
+                payload.to_string().chars().take(300).collect::<String>()
+            )
+        })
 }
 
 pub enum StreamEvent {
@@ -208,10 +306,7 @@ pub enum StreamEvent {
 }
 
 /// 流式: 边生成边产出增量。同时兼容标准 SSE 与"假装没看见 stream"的整包 JSON。
-pub async fn stream_chat(
-    messages: Vec<Json>,
-    tx: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
-) {
+pub async fn stream_chat(messages: Vec<Json>, tx: tokio::sync::mpsc::UnboundedSender<StreamEvent>) {
     let cfg = config();
     if cfg.base.is_empty() || cfg.key.is_empty() {
         let _ = tx.send(StreamEvent::Error(
@@ -252,7 +347,10 @@ pub async fn stream_chat(
     if !resp.status().is_success() {
         let code = resp.status().as_u16();
         let text = resp.text().await.unwrap_or_default();
-        let _ = tx.send(StreamEvent::Error(http_error(code, &text.chars().take(300).collect::<String>())));
+        let _ = tx.send(StreamEvent::Error(http_error(
+            code,
+            &text.chars().take(300).collect::<String>(),
+        )));
         return;
     }
     let _ = tx.send(StreamEvent::Connected);
@@ -281,7 +379,9 @@ pub async fn stream_chat(
                                 .get("choices")
                                 .and_then(|c| c.get(0))
                                 .and_then(|c| c.get("delta"))
-                                .and_then(|d| d.get("content").or_else(|| d.get("reasoning_content")))
+                                .and_then(|d| {
+                                    d.get("content").or_else(|| d.get("reasoning_content"))
+                                })
                                 .and_then(|c| c.as_str())
                                 .unwrap_or("")
                                 .to_string();
@@ -334,7 +434,9 @@ pub fn system_prompt(project: &str) -> String {
 pub fn scope_hint(scope: &str) -> &'static str {
     match scope {
         "rewrite" => "只改写 title 与 body(把一句话说清楚),其余字段原样返回现有值。",
-        "meta" => "只补全元信息(mode/priority/section/gtd/order/milestone),title 与 body 原样返回现有值。",
+        "meta" => {
+            "只补全元信息(mode/priority/section/gtd/order/milestone),title 与 body 原样返回现有值。"
+        }
         _ => "既改写 title/body,也补全元信息。",
     }
 }
@@ -358,24 +460,43 @@ pub fn user_prompt(card: &Json, scope: &str, hint: &str) -> String {
         Some(Json::Null) | None => String::new(),
         Some(v) => v.to_string(),
     };
-    let deps = card.get("depends_on").map(|v| v.to_string()).unwrap_or_else(|| "[]".into());
+    let deps = card
+        .get("depends_on")
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| "[]".into());
     format!(
         "## 现有卡片\n- id: {}\n- title: {}\n- body: {}\n- status: {}  (不许改)\n- origin: {}  (不许改)\n- mode: {}\n- priority: {}\n- section: {}\n- gtd: {}\n- group(批次目录): {}\n- order: {}\n- milestone: {}\n- 依赖: {}\n\n## 本次任务\n{}\n{}\n\n## 输出\n{}",
         g("id"),
         g("title"),
-        if g("body").is_empty() { "(空)".to_string() } else { g("body") },
+        if g("body").is_empty() {
+            "(空)".to_string()
+        } else {
+            g("body")
+        },
         g("status"),
         g("origin"),
         g("mode"),
         g("priority"),
-        if g("section").is_empty() { "(未归类)".to_string() } else { g("section") },
+        if g("section").is_empty() {
+            "(未归类)".to_string()
+        } else {
+            g("section")
+        },
         g("gtd"),
         g("group"),
         g("order"),
-        if g("milestone").is_empty() { "(无)".to_string() } else { g("milestone") },
+        if g("milestone").is_empty() {
+            "(无)".to_string()
+        } else {
+            g("milestone")
+        },
         deps,
         scope_hint(scope),
-        if hint.trim().is_empty() { String::new() } else { format!("人的额外指示: {}", hint) },
+        if hint.trim().is_empty() {
+            String::new()
+        } else {
+            format!("人的额外指示: {}", hint)
+        },
         JSON_TEMPLATE,
     )
 }
@@ -389,7 +510,11 @@ pub fn prompts(card: &Json, scope: &str, hint: &str, project: &str) -> Vec<Json>
 
 pub fn extract_json(text: &str) -> Result<Json, String> {
     let t = text.trim();
-    let t = t.trim_start_matches("```json").trim_start_matches("```").trim_end_matches("```").trim();
+    let t = t
+        .trim_start_matches("```json")
+        .trim_start_matches("```")
+        .trim_end_matches("```")
+        .trim();
     let start = t.find('{');
     let end = t.rfind('}');
     match (start, end) {
@@ -401,7 +526,10 @@ pub fn extract_json(text: &str) -> Result<Json, String> {
                 t.chars().take(200).collect::<String>()
             )),
         },
-        _ => Err(format!("模型没有返回 JSON: {}", t.chars().take(200).collect::<String>())),
+        _ => Err(format!(
+            "模型没有返回 JSON: {}",
+            t.chars().take(200).collect::<String>()
+        )),
     }
 }
 
@@ -482,7 +610,16 @@ pub fn clean(suggestion: &Json, current: &Json, scope: &str) -> Json {
 
 pub fn current_fields(card: &Json) -> Json {
     let mut out = serde_json::Map::new();
-    for k in ["title", "body", "mode", "priority", "section", "gtd", "order", "milestone"] {
+    for k in [
+        "title",
+        "body",
+        "mode",
+        "priority",
+        "section",
+        "gtd",
+        "order",
+        "milestone",
+    ] {
         out.insert(k.to_string(), card.get(k).cloned().unwrap_or(Json::Null));
     }
     Json::Object(out)

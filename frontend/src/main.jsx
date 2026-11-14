@@ -3,6 +3,10 @@ import ReactDOM from 'react-dom/client'
 import { QueryClientProvider } from '@tanstack/react-query'
 import App from './App.jsx'
 import { queryClient, startPersisting } from './boardQuery.js'
+// 伪代码渲染需要 katex(行内数学)与 pseudocode 自带样式。放在 styles.css 之前,
+// 让本仓的主题覆盖优先生效。
+import 'katex/dist/katex.min.css'
+import 'pseudocode/build/pseudocode.min.css'
 import './styles.css'
 
 // 先把上次缓存的看板灌进 QueryClient: 后端没起来 / 断网时,人打开就看到内容,不是空白。

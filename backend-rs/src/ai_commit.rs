@@ -7,7 +7,7 @@ use std::process::{Child, Command};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::{json, Value as Json};
+use serde_json::{Value as Json, json};
 
 pub fn log_dir() -> PathBuf {
     // 日志跟着 board 自身走,不管它被挂载在哪个路径下 ——
@@ -39,7 +39,10 @@ pub struct AiCommit {
 
 impl AiCommit {
     pub fn new() -> Self {
-        Self { jobs: Mutex::new(HashMap::new()), last_job_of: Mutex::new(HashMap::new()) }
+        Self {
+            jobs: Mutex::new(HashMap::new()),
+            last_job_of: Mutex::new(HashMap::new()),
+        }
     }
 
     pub fn agent_available(&self) -> (bool, String) {
@@ -47,7 +50,10 @@ impl AiCommit {
         let found = which(&bin);
         match found {
             Some(p) => (true, p),
-            None => (false, format!("找不到 {}(可用 BOARD_AI_AGENT_BIN 指定路径)", bin)),
+            None => (
+                false,
+                format!("找不到 {}(可用 BOARD_AI_AGENT_BIN 指定路径)", bin),
+            ),
         }
     }
 
@@ -97,7 +103,10 @@ impl AiCommit {
             error,
         };
         self.jobs.lock().unwrap().insert(job_id.clone(), job);
-        self.last_job_of.lock().unwrap().insert(issue_id, job_id.clone());
+        self.last_job_of
+            .lock()
+            .unwrap()
+            .insert(issue_id, job_id.clone());
         Ok(job_id)
     }
 
@@ -155,7 +164,9 @@ impl AiCommit {
     pub fn recent(&self, limit: usize) -> Vec<Json> {
         let mut v: Vec<(f64, String)> = {
             let jobs = self.jobs.lock().unwrap();
-            jobs.iter().map(|(k, j)| (j.started_at, k.clone())).collect()
+            jobs.iter()
+                .map(|(k, j)| (j.started_at, k.clone()))
+                .collect()
         };
         v.sort_by(|a, b| {
             b.0.partial_cmp(&a.0)
@@ -171,14 +182,20 @@ impl AiCommit {
     pub fn running(&self) -> Vec<Json> {
         let ids: Vec<String> = {
             let jobs = self.jobs.lock().unwrap();
-            jobs.iter().filter(|(_, j)| j.exit_code.is_none()).map(|(k, _)| k.clone()).collect()
+            jobs.iter()
+                .filter(|(_, j)| j.exit_code.is_none())
+                .map(|(k, _)| k.clone())
+                .collect()
         };
         ids.into_iter().filter_map(|j| self.status(&j, 6)).collect()
     }
 }
 
 fn now_f() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
 }
 
 fn tail(path: &str, lines: usize) -> String {
@@ -193,7 +210,11 @@ fn tail(path: &str, lines: usize) -> String {
 
 fn which(bin: &str) -> Option<String> {
     if bin.contains('/') {
-        return if std::path::Path::new(bin).exists() { Some(bin.to_string()) } else { None };
+        return if std::path::Path::new(bin).exists() {
+            Some(bin.to_string())
+        } else {
+            None
+        };
     }
     for dir in std::env::var("PATH").unwrap_or_default().split(':') {
         let p = std::path::Path::new(dir).join(bin);
@@ -208,7 +229,10 @@ fn which(bin: &str) -> Option<String> {
 fn spawn_agent(prompt: &str, log_path: &std::path::Path) -> std::io::Result<Child> {
     let bin = agent_bin();
     let root = crate::repo_root();
-    let log = std::fs::OpenOptions::new().create(true).append(true).open(log_path)?;
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)?;
     let mut cmd = if which("setsid").is_some() {
         let mut c = Command::new("setsid");
         c.arg(&bin).arg("exec").arg("--auto").arg(prompt);
@@ -244,7 +268,11 @@ fn build_prompt(issue: &Json, hint: &str, also_finish: bool) -> String {
         .take(500)
         .collect();
     let finish = if also_finish {
-        format!("最后执行 `python3 {} done {}` 把这张卡标成 done。", skill.to_string_lossy(), issue_id)
+        format!(
+            "最后执行 `python3 {} done {}` 把这张卡标成 done。",
+            skill.to_string_lossy(),
+            issue_id
+        )
     } else {
         String::new()
     };
@@ -255,7 +283,11 @@ fn build_prompt(issue: &Json, hint: &str, also_finish: bool) -> String {
         issue_id,
         title,
         if body.is_empty() { "(无)" } else { &body },
-        if hint.is_empty() { String::new() } else { format!("人的额外说明: {}", hint) },
+        if hint.is_empty() {
+            String::new()
+        } else {
+            format!("人的额外说明: {}", hint)
+        },
         root,
         root,
         issue_id,

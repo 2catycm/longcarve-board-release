@@ -94,7 +94,13 @@ fn key_str(k: &Value) -> String {
 pub fn emit_scalar(v: &Value) -> String {
     match v {
         Value::Null => "null".to_string(),
-        Value::Bool(b) => if *b { "true".to_string() } else { "false".to_string() },
+        Value::Bool(b) => {
+            if *b {
+                "true".to_string()
+            } else {
+                "false".to_string()
+            }
+        }
         Value::Number(n) => {
             if let Some(i) = n.as_i64() {
                 i.to_string()
@@ -111,7 +117,10 @@ pub fn emit_scalar(v: &Value) -> String {
         }
         Value::String(s) => quote_or_plain(s),
         Value::Tagged(t) => emit_scalar(&t.value),
-        other => serde_yaml::to_string(other).unwrap_or_default().trim().to_string(),
+        other => serde_yaml::to_string(other)
+            .unwrap_or_default()
+            .trim()
+            .to_string(),
     }
 }
 
@@ -156,7 +165,19 @@ fn looks_typed(s: &str) -> bool {
     let low = s.to_lowercase();
     if matches!(
         low.as_str(),
-        "true" | "false" | "yes" | "no" | "on" | "off" | "null" | "~" | ".inf" | "-.inf" | ".nan" | "inf" | "nan"
+        "true"
+            | "false"
+            | "yes"
+            | "no"
+            | "on"
+            | "off"
+            | "null"
+            | "~"
+            | ".inf"
+            | "-.inf"
+            | ".nan"
+            | "inf"
+            | "nan"
     ) {
         return true;
     }
@@ -245,14 +266,22 @@ fn timestamp_like(s: &str) -> bool {
     let mut parts = tpart.split(':');
     let hh = parts.next().unwrap_or("");
     let mm = parts.next().unwrap_or("");
-    if hh.len() > 2 || !hh.chars().all(|c| c.is_ascii_digit()) || mm.len() != 2 || !mm.chars().all(|c| c.is_ascii_digit())
+    if hh.len() > 2
+        || !hh.chars().all(|c| c.is_ascii_digit())
+        || mm.len() != 2
+        || !mm.chars().all(|c| c.is_ascii_digit())
     {
         return false;
     }
     let tail = parts.next();
     let (secs, remainder) = match tail {
         Some(t) => {
-            let (sec, rem) = match t.find('Z').or_else(|| t.find('z')).or_else(|| t.find('+')).or_else(|| t.rfind('-')) {
+            let (sec, rem) = match t
+                .find('Z')
+                .or_else(|| t.find('z'))
+                .or_else(|| t.find('+'))
+                .or_else(|| t.rfind('-'))
+            {
                 Some(i) => (&t[..i], Some(&t[i..])),
                 None => (t, None),
             };
@@ -260,11 +289,10 @@ fn timestamp_like(s: &str) -> bool {
         }
         None => ("", None),
     };
-    let sec_ok = secs.is_empty()
-        || {
-            let s2 = secs.split('.').next().unwrap_or("");
-            (s2.len() == 2 || s2.is_empty()) && s2.chars().all(|c| c.is_ascii_digit())
-        };
+    let sec_ok = secs.is_empty() || {
+        let s2 = secs.split('.').next().unwrap_or("");
+        (s2.len() == 2 || s2.is_empty()) && s2.chars().all(|c| c.is_ascii_digit())
+    };
     if !sec_ok {
         return false;
     }
@@ -278,7 +306,9 @@ fn timestamp_like(s: &str) -> bool {
                 let b2 = p.next();
                 (a.len() == 2 || a.len() == 1)
                     && a.chars().all(|c| c.is_ascii_digit())
-                    && b2.map(|x| x.len() == 2 && x.chars().all(|c| c.is_ascii_digit())).unwrap_or(true)
+                    && b2
+                        .map(|x| x.len() == 2 && x.chars().all(|c| c.is_ascii_digit()))
+                        .unwrap_or(true)
             }
         }
     }

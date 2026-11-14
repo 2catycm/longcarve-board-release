@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { api } from './api.js'
+import { api, setActiveApi, localApiRelated, setReadOnly } from './api.js'
 import { buildBrief } from './brief.js'
 import { renderMd } from './md.js'
+import { renderMermaids } from './mermaid-render.js'
+import { renderPseudocode } from './pseudocode-render.js'
 import { findMentions, buildLabelIndex, resolveMention, applyReplacement, numberFor } from './refs.js'
 import { startNoise, stopNoise } from './noise.js'
 import { queryClient, ISSUES, TIMELINES, BOARD, statsKey, patchLocalIssue } from './boardQuery.js'
@@ -29,12 +31,67 @@ const STATUS_COLUMNS = [
 const NAV_VIEWS = [
   ['board', '看板', 'Board'],
   ['today', '今日', 'Today'],
+  ['knowledge', '共识文档', 'Consensus'],
   ['pomodoro', '番茄钟', 'Pomodoro'],
   ['search', '检索', 'Search'],
   ['papers', '论文', 'Papers'],
   ['review', '审稿', 'Review'],
   ['docs', '文档', 'Docs'],
 ]
+
+// 卡片编号冲突横幅: 后端 /api/stats 的 id_conflicts 非空时出现。同屏列出撞号的所有文件,
+// 一键「自动修复」(保留最早创建的,其余重编号到新号)。意外撞号时人能立刻看到并解决,
+// 不至于某张卡被静默忽略。
+function ConflictBanner({ conflicts, refresh, notify }) {
+  const [busy, setBusy] = useState(false)
+  if (!conflicts || conflicts.length === 0) return null
+
+  const fixOne = (id) => {
+    setBusy(true)
+    // 默认: 保留最早创建的(后端按 created 升序,不传 keep 即保留第一个),其余重编号
+    api.resolveConflict({ id })
+      .then((r) => {
+        const n = (r.resolved || []).length
+        notify(`#${id} 冲突已修复: ${n} 张卡重新编号`)
+        refresh()
+      })
+      .catch((e) => notify(`修复失败: ${e.message}`))
+      .finally(() => setBusy(false))
+  }
+  const fixAll = () => {
+    setBusy(true)
+    Promise.all(conflicts.map((c) => api.resolveConflict({ id: c.id }).catch(() => null)))
+      .then(() => { notify('已尝试修复全部编号冲突'); refresh() })
+      .finally(() => setBusy(false))
+  }
+
+  return (
+    <div className="conflict-bar" role="alert">
+      <div className="conflict-head">
+        ⚠ 发现 {conflicts.length} 组卡片编号冲突 —— 同一编号被多个文件占用,被忽略的卡等于不存在。
+        <button className="primary" disabled={busy} onClick={fixAll}>一键全部修复</button>
+      </div>
+      {conflicts.map((c) => (
+        <div className="conflict-group" key={c.id}>
+          <div className="conflict-id">
+            #{c.id}
+            <button disabled={busy} onClick={() => fixOne(c.id)}>修复本组(保留最早,其余重编号)</button>
+          </div>
+          <ul>
+            {c.files.map((f) => (
+              <li key={f.rel} className={f.kept ? 'kept' : 'dupe'}>
+                {f.kept ? '✓ 保留 ' : '↻ 重编 '}
+                <code>{f.rel}</code>
+                {f.title ? <span className="muted"> — {f.title}</span> : null}
+                {f.created ? <span className="muted mono"> · {f.created.slice(0, 10)}</span> : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </div>
+  )
+}
 
 // 后端不可用时(切换后端、重启、断网),人点的操作进了本机账本。
 // 这条横幅负责把这件事说清楚: 不是"点了没反应",而是"记下了,后端回来就补上"。
@@ -82,6 +139,16 @@ function deadlineMs(issue) {
   if (issue.due_at) return Date.parse(issue.due_at)
   if (issue.due) return Date.parse(`${issue.due}T23:59:59`)
   return NaN
+}
+
+// 计算相对时间 (刚刚/几分钟前/几小时前/几天前)。模块级,PapersView 的 pathEditor 等处都能用。
+function formatTimeAgo(ms) {
+  if (!ms) return '未知'
+  const diff = Date.now() - ms
+  if (diff < 60000) return '刚刚'
+  if (diff < 3600000) return `${Math.floor(diff / 60000)} 分钟前`
+  if (diff < 86400000) return `${Math.floor(diff / 3600000)} 小时前`
+  return `${Math.floor(diff / 86400000)} 天前`
 }
 
 function daysUntilMs(ms) {
@@ -143,18 +210,21 @@ const ORIGIN_HINT = {
 const ORIGIN_RANK = { human_l1: 0, human_l2: 1, agent: 2 }
 const originRank = (issue) => ORIGIN_RANK[issue?.origin] ?? 2
 const isHuman = (issue) => originRank(issue) < 2
-// 需求类型两档(老板 2026-09-25 定义,卡 #405):
+// 需求类型三档(老板 2026-09-25 定义,卡 #405;doc 为 2026-10-05 新增):
 //   paper = 论文需求: 改正文/附录/图表、跑实验、写 rebuttal —— 看板的主业,默认显示。
 //   dev   = 开发需求: 雕龙看板自身、工具链、仓库基建,与论文内容无关,默认隐藏。
+//   doc   = 知识文档: 算法定义/方法论文档,不是任务,不占看板列,在顶部「知识文档」视图单独看。
 // 名字不能叫 KIND_LABEL: 番茄记录那块已经有一个(日志类型),会撞。
-const NEED_LABEL = { paper: '论文需求', dev: '开发需求' }
+const NEED_LABEL = { paper: '论文需求', dev: '开发需求', doc: '知识文档' }
 const NEED_HINT = {
   paper: '论文需求: 改正文/附录/图表、跑实验、写 rebuttal。看板的主业,始终显示。',
   dev: '开发需求: 雕龙看板自身、工具链、仓库基建,与论文内容无关。默认隐藏,点顶部「开发需求」开关才显示。',
+  doc: '知识文档: 算法定义/方法论文档,不是任务。不进看板列,在顶部「知识文档」视图单独查看。',
 }
 // 老卡没有 kind 字段 → 一律按论文需求处理
-const kindOf = (issue) => (issue?.kind === 'dev' ? 'dev' : 'paper')
+const kindOf = (issue) => (issue?.kind === 'dev' ? 'dev' : issue?.kind === 'doc' ? 'doc' : 'paper')
 const isDev = (issue) => kindOf(issue) === 'dev'
+const isDoc = (issue) => kindOf(issue) === 'doc'
 // 论文部位(对应 sections/*.tex 的结构)
 const SECTION_LABEL = {
   abstract: '摘要',
@@ -212,6 +282,67 @@ function Badge({ cls, children, title }) {
   return <span className={`badge ${cls || ''}`} title={title}>{children}</span>
 }
 
+// 工作区切换器(联邦): 本项目 + BOARD.md related 声明的关联项目。
+//   - 关联项目 alive(对方 board 起着): 点选 = 切到对方工作区(只读内嵌,L2);
+//     旁边「解锁」切成可写(L3),「↗」在新标签打开对方原生看板(L1)。
+//   - 关联项目 not alive(对方没起): 只给占位 + 禁用,提示去起对方 board。
+function WorkspaceSwitcher({ ws, related, onSwitch }) {
+  if (!related || related.length === 0) {
+    // 没声明关联项目: 整个切换器不渲染,看板跟改动前完全一样。
+    return ws.name === 'local' ? null : null
+  }
+  return (
+    <div className="ws-switcher" title="工作区: 本项目与关联项目(联邦)">
+      <button
+        className={`ws-chip ${ws.name === 'local' ? 'active' : ''}`}
+        onClick={() => onSwitch({ name: 'local', apiBase: '', readOnly: false, title: '' })}
+      >本项目</button>
+      {related.map((r) => {
+        const active = ws.name === r.name
+        // 标签优先用 BOARD.md 里配的 name(人配的、唯一);对方 title 拿到了当 tooltip 补充。
+        // 不拿 title 当主标签: 对方 BOARD.md 没写 frontmatter 时 title 会是通用默认值,反而糊。
+        const label = r.name
+        // 关键: api_base 用「当前页面的 hostname」+ 对方后端口 拼出来 —— 后端只给端口,
+        // 不给 host。因为浏览器访问看板用的是哪个 host(localhost / 局域网 IP / 转发域名),
+        // 对方后端就得用同一个 host 才连得上。后端写死的 127.0.0.1 对浏览器是「用户自己机器」。
+        const apiBase = r.alive && r.api_port != null
+          ? `${window.location.protocol}//${window.location.hostname}:${r.api_port}`
+          : ''
+        const webUrl = r.alive && r.web_port != null
+          ? `${window.location.protocol}//${window.location.hostname}:${r.web_port}`
+          : ''
+        return (
+          <span key={r.name} className={`ws-item ${r.alive ? '' : 'offline'}`}>
+            <button
+              className={`ws-chip ${active ? 'active' : ''}`}
+              disabled={!r.alive}
+              title={r.alive
+                ? `切到「${label}」(只读浏览,解锁后可编辑)`
+                : `「${label}」的看板后端没起 —— 先在那边 ./board.sh up,或点 ↗ 打开其原生入口`}
+              onClick={() => r.alive && onSwitch({
+                name: r.name, apiBase, readOnly: true, title: label,
+              })}
+            >
+              <span className={`ws-dot ws-dot-${r.name}`} />{label}{r.alive ? '' : ' ·离线'}
+            </button>
+            {active && r.alive && (
+              <button
+                className={`ws-chip ws-unlock ${ws.readOnly ? '' : 'unlocked'}`}
+                title={ws.readOnly ? '当前只读 —— 点此解锁,可在该项目建卡/改卡' : '当前可编辑 —— 点此重新上锁'}
+                onClick={() => onSwitch({ ...ws, readOnly: !ws.readOnly })}
+              >{ws.readOnly ? '🔒 只读' : '✎ 可编辑'}</button>
+            )}
+            {webUrl && (
+              <a className="ws-ext" href={webUrl} target="_blank" rel="noreferrer"
+                title={`在新标签打开「${label}」的原生看板`}>↗</a>
+            )}
+          </span>
+        )
+      })}
+    </div>
+  )
+}
+
 function groupLabel(g) {
   return g.replace(/^\d+_/, '')
 }
@@ -227,12 +358,12 @@ const FOLD_ALL_EVENT = 'board:fold-all'
 // 一键收起/展开: 广播给当前挂载的 Fold(未挂载的区不受影响,挂载时按 localStorage 恢复)
 const foldAll = (open) => window.dispatchEvent(new CustomEvent(FOLD_ALL_EVENT, { detail: !!open }))
 
-function Fold({ id, title, en, summary, narrowCollapse = true, className = '', children }) {
+function Fold({ id, title, en, summary, narrowCollapse = true, defaultCollapsed = false, className = '', children }) {
   const [open, setOpen] = useState(() => {
     const saved = localStorage.getItem(foldKey(id))
     if (saved === '1') return true
     if (saved === '0') return false
-    return narrowCollapse ? !isNarrow() : true
+    return defaultCollapsed ? false : (narrowCollapse ? !isNarrow() : true)
   })
   useEffect(() => {
     const onAll = (e) => {
@@ -323,7 +454,7 @@ function TimelineStrip({ timeline }) {
   )
 }
 
-function Card({ issue, byId, onOpen, onToggle, selected, onSelect, onShowRaw, onCopyRaw, onDragStart, dragging, onReject, onPomo }) {
+function Card({ issue, byId, onOpen, onToggle, selected, onSelect, onShowRaw, onCopyRaw, onDragStart, dragging, onReject, onPomo, wsBadge }) {
   const blockers = issue.depends_on.filter((d) => byId[d] && byId[d].status !== 'done')
   const subDone = issue.children.filter((c) => byId[c]?.status === 'done').length
   const human = isHuman(issue)
@@ -374,7 +505,7 @@ function Card({ issue, byId, onOpen, onToggle, selected, onSelect, onShowRaw, on
           >✕</button>
         )}
         <div className="card-title">
-          <span className="idno">No.{issue.id}</span>
+          <span className="idno">{wsBadge && <span className={`ws-dot ws-dot-${wsBadge.name}`} title={`来自关联项目「${wsBadge.title}」`} />}No.{issue.id}</span>
           <span className="t">{issue.title}</span>
         </div>
       </div>
@@ -507,6 +638,7 @@ function GuardModal({ issue, reason, onClose, onOpen, onForceDone, onDeferCommit
 
 function RejectModal({ issue, onClose, confirm }) {
   const [reason, setReason] = useState('')
+  const [composing, setComposing] = useState(false)
   if (!issue) return null
   return (
     <>
@@ -527,8 +659,10 @@ function RejectModal({ issue, onClose, confirm }) {
           placeholder="可选: 填写拒绝原因,例如: 该实验已被 #123 替代 / 会议规则变化不再需要…"
           value={reason}
           onChange={(e) => setReason(e.target.value)}
+          onCompositionStart={() => setComposing(true)}
+          onCompositionEnd={() => setComposing(false)}
           onKeyDown={(e) => {
-            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') confirm(issue, reason.trim())
+            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !composing) confirm(issue, reason.trim())
           }}
         />
         <div className="sheet-actions">
@@ -933,6 +1067,15 @@ function Drawer({ issueId, byId, refresh, onClose, onOpen, onShowRaw, onCopyRaw,
   }, [refPop])
   const [depInput, setDepInput] = useState('')
   const [subInput, setSubInput] = useState('')
+  // mermaid: 正文渲染后把 .mermaid-pending 占位节点渲成 SVG;
+  // pseudocode: 把 .pseudocode-pending(latex 算法伪代码)渲成 HTML。
+  const descMdRef = useRef(null)
+  useEffect(() => {
+    if (descMdRef.current) {
+      renderMermaids(descMdRef.current)
+      renderPseudocode(descMdRef.current)
+    }
+  }, [issue?.body])
   const [shaInput, setShaInput] = useState('')
   const [msgInput, setMsgInput] = useState('')
   const [bodyDraft, setBodyDraft] = useState(null)
@@ -996,8 +1139,10 @@ function Drawer({ issueId, byId, refresh, onClose, onOpen, onShowRaw, onCopyRaw,
                 value={titleDraft}
                 placeholder="一句话说清这个问题"
                 onChange={(e) => setTitleDraft(e.target.value)}
+                onCompositionStart={() => setComposing(true)}
+                onCompositionEnd={() => setComposing(false)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && titleDraft.trim()) saveTitle()
+                  if (e.key === 'Enter' && !composing && titleDraft.trim()) saveTitle()
                   if (e.key === 'Escape') setTitleDraft(null)
                 }}
               />
@@ -1022,8 +1167,12 @@ function Drawer({ issueId, byId, refresh, onClose, onOpen, onShowRaw, onCopyRaw,
             <label>状态</label>
             <select value={issue.status} onChange={(e) => {
               const v = e.target.value
-              act(() => api.patchIssue(issue.id, { status: v }))
+              // 从拒绝/取消「复活」是人类的显式决定: 带 force_revive 越过后端的终态保护闸。
+              // (后端默认拦住把 rejected/cancelled 自动改回别的状态,防新 agent 误用过时卡)
+              const reviving = (issue.status === 'rejected' || issue.status === 'cancelled') && v !== issue.status
+              act(() => api.patchIssue(issue.id, reviving ? { status: v, force_revive: true } : { status: v }))
               if (v === 'rejected') notify('已移入拒绝栏;建议在描述里记一句拒绝原因')
+              else if (reviving) notify(`已复活为「${v}」;请确认拒绝原因不再成立`)
             }}>
               {['todo', 'doing', 'done', 'deferred', 'rejected'].map((s) => <option key={s}>{s}</option>)}
             </select>
@@ -1047,7 +1196,7 @@ function Drawer({ issueId, byId, refresh, onClose, onOpen, onShowRaw, onCopyRaw,
             <select
               value={kindOf(issue)}
               onChange={(e) => act(() => api.patchIssue(issue.id, { kind: e.target.value }))}
-              title="开发需求(看板自身/工具链/基建)默认不显示在看板上,标成它才藏起来"
+              title="论文需求/开发需求/知识文档;知识文档不是任务,不进看板列,在「知识文档」视图查看"
             >
               {Object.entries(NEED_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
             </select>
@@ -1161,7 +1310,7 @@ function Drawer({ issueId, byId, refresh, onClose, onOpen, onShowRaw, onCopyRaw,
           {bodyDraft === null ? (
             <>
               {issue.body
-                ? <div className="desc-md" onClick={onDescClick} dangerouslySetInnerHTML={{ __html: renderMd(issue.body) }} />
+                ? <div className="desc-md" ref={descMdRef} onClick={onDescClick} dangerouslySetInnerHTML={{ __html: renderMd(issue.body) }} />
                 : <div className="muted">(空)</div>}
               <div className="inline-form"><button onClick={() => setBodyDraft(issue.body)}>编辑描述</button></div>
             </>
@@ -1198,8 +1347,10 @@ function Drawer({ issueId, byId, refresh, onClose, onOpen, onShowRaw, onCopyRaw,
           <div className="inline-form">
             <input placeholder="新子任务标题,回车创建" value={subInput}
               onChange={(e) => setSubInput(e.target.value)}
+              onCompositionStart={() => setComposing(true)}
+              onCompositionEnd={() => setComposing(false)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && subInput.trim()) {
+                if (e.key === 'Enter' && !composing && subInput.trim()) {
                   // 子任务随父卡的需求类型: 开发需求的子任务也该藏起来,别混进论文看板
                   act(() => api.createIssue({ title: subInput.trim(), parent: issue.id, mode: issue.mode, priority: issue.priority, kind: kindOf(issue) }))
                   setSubInput('')
@@ -1489,8 +1640,10 @@ function FocusPanel({ onOpen, notify, refresh, byId, onReject, pomoEpoch, hidden
             placeholder="一句话说进度/卡点/补充信息(回车提交,会写进卡片正文)"
             value={note}
             onChange={(e) => setNote(e.target.value)}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={() => setComposing(false)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && note.trim()) {
+              if (e.key === 'Enter' && !composing && note.trim()) {
                 act(api.focusNote(note.trim(), 'progress')); setNote('')
               }
             }}
@@ -1663,6 +1816,57 @@ function TodayView({ issues, byId, onOpen, onToggle, onReject, onPomo }) {
   )
 }
 
+// 知识文档视图: kind=doc 的算法定义/方法论文档,不是任务,不进看板列。
+// done/doing 正常展示(不加删除线 —— 文档"完成"代表定稿有效,不是任务消失);
+// rejected = 已被新版本替代的过时文档,单独归档弱化展示。点击走既有抽屉看全文。
+function DocRow({ issue, onOpen }) {
+  return (
+    <div className={`kb-row ${issue.status === 'rejected' ? 'kb-row-stale' : ''}`} onClick={() => onOpen(issue.id)}>
+      <span className="q-id">#{issue.id}</span>
+      <span className="kb-title">{issue.title}</span>
+      <span className="kb-meta">
+        {issue.section && <Badge cls="section-badge">§{SECTION_LABEL[issue.section] || issue.section}</Badge>}
+        <Badge cls={issue.priority.toLowerCase()}>{issue.priority}</Badge>
+        {issue.status === 'doing' && <Badge cls="kb-st-drafting" title="仍在编写中">编写中</Badge>}
+        {issue.status === 'done' && <Badge cls="kb-st-valid" title="内容定稿,当前有效">有效</Badge>}
+        {issue.status === 'rejected' && <Badge cls="kb-st-stale" title="已被新版本替代,仅留档">已作废</Badge>}
+      </span>
+    </div>
+  )
+}
+
+function KbSection({ id, title, hint, items, empty, onOpen }) {
+  return (
+    <section className="today-section">
+      <Fold id={`kb-${id}`} title={title} summary={hint ? `${items.length} 篇 · ${hint}` : `${items.length} 篇`} narrowCollapse={false}>
+        {items.length === 0
+          ? <div className="today-empty">{empty}</div>
+          : items.map((i) => <DocRow key={i.id} issue={i} onOpen={onOpen} />)}
+      </Fold>
+    </section>
+  )
+}
+
+function KnowledgeView({ issues, onOpen }) {
+  const docs = useMemo(() => issues.filter(isDoc).sort((a, b) => a.id - b.id), [issues])
+  const doing = docs.filter((i) => i.status === 'todo' || i.status === 'doing')
+  const done = docs.filter((i) => i.status === 'done')
+  const stale = docs.filter((i) => i.status === 'rejected')
+  return (
+    <div className="knowledge-view">
+      <div className="kb-summary">
+        共 {docs.length} 篇知识文档 · 有效 {doing.length + done.length} 篇 · 已作废 {stale.length} 篇
+        <span className="muted"> · 点卡片可查看全文(含算法伪代码与流程图)</span>
+      </div>
+      <KbSection id="active" title="进行中" items={doing} empty="没有进行中的文档" onOpen={onOpen} />
+      <KbSection id="done" title="已定稿" items={done} empty="暂无定稿文档" onOpen={onOpen} />
+      <KbSection id="stale" title="已作废" items={stale} empty="没有过时文档" onOpen={onOpen} />
+    </div>
+  )
+}
+
+/* ---------------- 身份: 不鉴权,只记名字 ----------------
+
 /* ---------------- 身份: 不鉴权,只记名字 ----------------
    默认游客;右上角点一下填个名字,存进 cookie(1 年),下次打开还是你。
    目前它的唯一作用就是"界面上知道现在是谁",不参与任何后端判断 ——
@@ -1682,6 +1886,7 @@ function UserChip({ user, onPick }) {
 
 function LoginModal({ user, onClose, onSave, onLogout }) {
   const [name, setName] = useState(user || '')
+  const [composing, setComposing] = useState(false)
   const clean = normalizeUser(name)
   const commit = () => { if (clean) onSave(clean) }
   return (
@@ -1706,8 +1911,10 @@ function LoginModal({ user, onClose, onSave, onLogout }) {
           maxLength={USER_MAX}
           placeholder="例如: canming"
           onChange={(e) => setName(e.target.value)}
+          onCompositionStart={() => setComposing(true)}
+          onCompositionEnd={() => setComposing(false)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') commit()
+            if (e.key === 'Enter' && !composing) commit()
             if (e.key === 'Escape') onClose()
           }}
         />
@@ -1813,6 +2020,90 @@ const DOCS_MD = (base) => [
   `# 复制 curl 示例请在看板「文档」页点每行右侧的 ⧉`,
 ].join('\n')
 
+function AiConfigPanel({ notify }) {
+  const [cfg, setCfg] = useState(null)
+  const [baseUrl, setBaseUrl] = useState('')
+  const [model, setModel] = useState('')
+  const [key, setKey] = useState('')
+  const [saving, setSaving] = useState(false)
+  const load = useCallback(() => {
+    api.aiConfig()
+      .then((c) => {
+        setCfg(c)
+        setBaseUrl(c.base_url || '')
+        setModel(c.model || '')
+        setKey('') // key 永不回填明文,留空表示不改
+      })
+      .catch(() => setCfg({ error: true }))
+  }, [])
+  useEffect(() => { load() }, [load])
+
+  const save = () => {
+    setSaving(true)
+    // key 留空 = 不改动已有 key(后端保留旧值)
+    const body = { base_url: baseUrl.trim(), model: model.trim() }
+    if (key.trim()) body.key = key.trim()
+    api.saveAiConfig(body)
+      .then((c) => { setCfg(c); setKey(''); notify('AI 配置已保存') })
+      .catch((e) => notify(`保存失败: ${e.message}`))
+      .finally(() => setSaving(false))
+  }
+
+  return (
+    <Fold id="docs-aiconfig" title="AI 模型配置" en="AI Config" summary="配置 AI 补全/改写用的模型端点与 key">
+      <div className="ai-config">
+        <p className="docs-desc">
+          看板的 AI 补全/改写(卡片抽屉里的「AI 补全」)调用一个 OpenAI 兼容的 <code>/v1/chat/completions</code> 端点。
+          这里配的会写进 <code>revision_plan/.board_ai_config.json</code>(不进 git)。
+          优先级: <code>BOARD_AI_*</code> 环境变量 &gt; 这里配的 &gt; <code>~/.codewhale</code> &gt; <code>ANTHROPIC_*</code>。
+        </p>
+        {cfg && !cfg.error && (
+          <div className="docs-line">
+            <span className="docs-k">当前生效</span>
+            <code>{cfg.base_url || '(未配置)'}</code>
+            <span className="muted">model: {cfg.model}</span>
+            <span className="muted">{cfg.key_set ? `key: ${cfg.key_masked}` : 'key: 未设置'}</span>
+            {!cfg.from_file && cfg.key_set && <span className="muted">(来自环境变量/codewhale 兜底)</span>}
+          </div>
+        )}
+        <div className="ai-config-form">
+          <label>
+            <span>Base URL</span>
+            <input
+              placeholder="例如 https://api.openai.com/v1 或 https://oneapi.xxx/v1"
+              value={baseUrl}
+              onChange={(e) => setBaseUrl(e.target.value)}
+            />
+          </label>
+          <label>
+            <span>模型名</span>
+            <input
+              placeholder="例如 gpt-4o / DeepSeek-V4-Flash-0731"
+              value={model}
+              onChange={(e) => setModel(e.target.value)}
+            />
+          </label>
+          <label>
+            <span>API Key</span>
+            <input
+              type="password"
+              placeholder={cfg?.key_set ? '留空=保留现有 key;要换填新值' : 'sk-...'}
+              value={key}
+              onChange={(e) => setKey(e.target.value)}
+            />
+          </label>
+          <div className="sheet-actions">
+            <button className="primary" onClick={save} disabled={saving}>
+              {saving ? '保存中…' : '保存配置'}
+            </button>
+            <button onClick={load} disabled={saving}>重新加载</button>
+          </div>
+        </div>
+      </div>
+    </Fold>
+  )
+}
+
 function DocsView({ notify }) {
   const host = window.location.hostname || '127.0.0.1'
   const base = `http://${host}:8787`
@@ -1889,6 +2180,8 @@ function DocsView({ notify }) {
           </div>
         </div>
       </Fold>
+
+      <AiConfigPanel notify={notify} />
 
       <Fold id="docs-api" title="接口速查" en="API" narrowCollapse={false} summary="每行右侧 ⧉ 复制可直接跑的 curl">
         <div className="docs-actions">
@@ -2076,6 +2369,8 @@ export default function App() {
   const [filterKind, setFilterKind] = useState('')  // '' = 跟随顶部开关;paper / dev = 只看这一类
   const [search, setSearch] = useState('')
   const [newTitle, setNewTitle] = useState('')
+  // 从 markdown 文件路径建卡(服务端可读的路径):填了就优先用它,标题可留空
+  const [newMdPath, setNewMdPath] = useState('')
   const [newMode, setNewMode] = useState('text_simple')
   const [newPriority, setNewPriority] = useState('P1')
   const [newGroup, setNewGroup] = useState('90_inbox')
@@ -2085,29 +2380,33 @@ export default function App() {
   const [newKind, setNewKind] = useState('paper')
   // 开发需求默认隐藏(人要看的是论文),开关记 localStorage,开了才混进看板/今日/聚焦
   const [showDev, setShowDev] = useState(() => localStorage.getItem('board.showDev') === '1')
+  // IME 中文输入状态: composing 时按 Enter 不触发建卡,等 compositionend 之后才响应
+  const [composing, setComposing] = useState(false)
 
   // 数据改由 TanStack Query 持有: 缓存 + 失效重取 + 断网时从 localStorage 里捞上一次的快照。
   // 以前是三个 useState + 每 5s 无脑重拉,数据没变也整套 setState 触发全表重渲染。
   const statParams = useMemo(() => (showDev ? {} : { kind: 'paper' }), [showDev])
+  // 查询键按工作区命名空间化: 切到关联项目时不会读到本地项目的缓存(反之亦然)。
+  const wsName = ws.name
   const issuesQuery = useQuery({
-    queryKey: ISSUES,
+    queryKey: [...ISSUES, wsName],
     queryFn: async () => withPendingOverlay(await api.listIssues()),
     refetchInterval: 5000, // 磁盘 markdown 被直接编辑后 5s 内可见
   })
   const statsQuery = useQuery({
-    queryKey: statsKey(statParams),
+    queryKey: [...statsKey(statParams), wsName],
     queryFn: () => api.stats(statParams),
     refetchInterval: 5000,
   })
   const timelinesQuery = useQuery({
-    queryKey: TIMELINES,
+    queryKey: [...TIMELINES, wsName],
     queryFn: () => api.listTimelines(),
     refetchInterval: 5000,
   })
   // 图表 label -> 编号: 编号是编译产物派生的视图,只在重编译后才变,不用 5s 轮询。
   // 拿不到(还没编译过)就当没有,前端照常渲染 label,不影响别的 —— 它只决定"能显示几"。
   const labelsQuery = useQuery({
-    queryKey: ['labels'],
+    queryKey: ['labels', wsName],
     queryFn: () => api.labels(),
     staleTime: 60_000,
     retry: false,
@@ -2115,11 +2414,20 @@ export default function App() {
   // 看板抬头/副标/关键词: 改 BOARD.md 就生效,不用重新打包前端。
   // 整天 minimal: 拿不到就用默认值,不让一块标题把整个看板拖垮。
   const boardQuery = useQuery({
-    queryKey: BOARD,
+    queryKey: [...BOARD, wsName],
     queryFn: () => api.board(),
     staleTime: 30_000,
     retry: false,
   })
+  // 关联项目(联邦)发现: 只问本地后端(related 是本地 BOARD.md 的声明);
+  // 切到关联项目后不重复发现(避免 A→B→A 套娃),固定读本地的那份。
+  const relatedQuery = useQuery({
+    queryKey: ['related'],
+    queryFn: () => localApiRelated(),
+    staleTime: 15_000,
+    retry: false,
+  })
+  const related = relatedQuery.data || []
   const board = useMemo(
     () => ({
       title: boardQuery.data?.title || '雕龍簡 · LongCarve Board',
@@ -2169,6 +2477,19 @@ export default function App() {
     clearTimeout(toastTimer.current)
     toastTimer.current = setTimeout(() => setToast(''), 2200)
   }, [])
+
+  // 切工作区: 换 api 的 base + 只读闸门,清掉旧工作区的查询缓存(避免串台),重置抽屉。
+  const switchWorkspace = useCallback((next) => {
+    setActiveApi(next.apiBase)
+    setReadOnly(next.readOnly)
+    setWs(next)
+    setOpenId(null)
+    setSelected(new Set())
+    queryClient.invalidateQueries()
+    notify(next.name === 'local'
+      ? '已切回本项目'
+      : `已切到「${next.title || next.name}」${next.readOnly ? '(只读)' : '(可编辑)'}`)
+  }, [notify])
 
   // 完成/拒绝后的撤销入口: 6 秒内可回退,防误操作
   const offerUndo = (label, revert) => {
@@ -2237,9 +2558,10 @@ export default function App() {
 
   // byId 用全量: 抽屉里的父子/依赖链接要能解析到被隐藏的开发卡
   const byId = useMemo(() => Object.fromEntries(issues.map((i) => [i.id, i])), [issues])
-  // 看板/今日/聚焦只吃「可见的那批」: 默认 = 论文需求,开了开关才含开发需求
-  const scoped = useMemo(() => (showDev ? issues : issues.filter((i) => !isDev(i))), [issues, showDev])
+  // 看板/今日/聚焦只吃「可见的那批」: 默认 = 论文需求,开了开关才含开发需求;知识文档不是任务,始终不进任务流,单独在「知识文档」视图查看
+  const scoped = useMemo(() => issues.filter((i) => (showDev || !isDev(i)) && kindOf(i) !== 'doc'), [issues, showDev])
   const devCount = useMemo(() => issues.filter(isDev).length, [issues])
+  const docCount = useMemo(() => issues.filter(isDoc).length, [issues])
   const groups = useMemo(() => [...new Set(scoped.map((i) => i.group).filter(Boolean))].sort(), [scoped])
   const milestones = useMemo(() => [...new Set(scoped.map((i) => i.milestone).filter(Boolean))].sort(), [scoped])
   const nearestDeadline = useMemo(() => {
@@ -2277,6 +2599,23 @@ export default function App() {
     if (!timeline || timeline.next_date_id == null) return null
     return timeline.dates.find((d) => d.id === timeline.next_date_id) || null
   }, [timeline])
+  // 倒计时进度条: 从「上一个关键日期(或时间线最早日期)」到「下一个 ddl」之间走了多少。
+  // 没有上一个日期就用 14 天窗口兜底,让进度条有意义而不是一上来就满/空。
+  const ddlProgress = useMemo(() => {
+    if (!nextEntry) return null
+    const target = Date.parse(nextEntry.date)
+    if (Number.isNaN(target)) return null
+    const sorted = (timeline?.dates || [])
+      .map((d) => Date.parse(d.date))
+      .filter((m) => !Number.isNaN(m) && m < target)
+      .sort((a, b) => a - b)
+    const start = sorted.length ? sorted[sorted.length - 1] : target - 14 * 86400000
+    const now = Date.now()
+    const span = target - start
+    if (span <= 0) return null
+    const ratio = Math.max(0, Math.min(1, (now - start) / span))
+    return { ratio, overdue: now > target }
+  }, [nextEntry, timeline])
 
   const pendingCount = useMemo(() => issues.filter((i) => i.commit_pending).length, [issues])
   const visible = scoped.filter((i) =>
@@ -2297,6 +2636,7 @@ export default function App() {
   // 收起筛选器也要看得见「开发需求被藏了几张」,否则人会以为卡丢了
   const filterSummary = `${activeFilters ? `${activeFilters} 项生效 · ` : ''}${visible.length}/${scoped.length} 张`
     + (showDev ? ' · 含开发需求' : (devCount ? ` · 隐藏开发 ${devCount}` : ''))
+    + (docCount ? ` · 知识文档 ${docCount}(见「知识文档」视图)` : '')
 
   // 完成/退回: 成功后可 6 秒内撤销;被完成条件拦下时弹窗说清原因并给出出路
   // mode: 'commit'(常规) | 'defer'(稍后补 commit) | 'record'(纯记录卡免 commit)
@@ -2436,9 +2776,12 @@ export default function App() {
     setDropCol(null)
     setDraggingId(null)
     if (!id || !byId[id] || byId[id].status === status) return
+    // 从拒绝/取消拖出 = 人类显式复活,带 force_revive 越过后端终态保护闸
+    const reviving = (byId[id].status === 'rejected' || byId[id].status === 'cancelled')
+    const patch = reviving ? { status, force_revive: true } : { status }
     // 乐观更新: 先改缓存,人立刻看到卡片挪了;失败会走 refresh 拉回服务端真值
     patchLocalIssue(id, { status })
-    api.patchIssue(id, { status })
+    api.patchIssue(id, patch)
       .then(refresh)
       .then(() => notify(`#${id} → ${STATUS_COLUMNS.find(([s]) => s === status)?.[1] || status}`))
       .catch((e) => { setError(e.message); refresh() })
@@ -2463,21 +2806,31 @@ export default function App() {
   }
 
   const createIssue = () => {
-    if (!newTitle.trim()) return
-    api.createIssue({
-      title: newTitle.trim(), mode: newMode, priority: newPriority, group: newGroup,
-      origin: newOrigin, kind: newKind,
-    })
-      .then(() => {
+    const path = (newMdPath || '').trim()
+    // 从 markdown 文件路径建卡:标题可留空(后端从文件 frontmatter / 第一个 # 推断)
+    if (!path && !newTitle.trim()) return
+    const payload = path
+      ? { path, mode: newMode, priority: newPriority, group: newGroup, origin: newOrigin, kind: newKind }
+      : { title: newTitle.trim(), mode: newMode, priority: newPriority, group: newGroup, origin: newOrigin, kind: newKind }
+    api.createIssue(payload)
+      .then((card) => {
         setNewTitle('')
+        setNewMdPath('')
         refresh()
-        notify(
-          newKind === 'dev' && !showDev
-            ? '已建开发需求卡(默认隐藏,点「开发需求」开关才看得见)'
-            : newOrigin === 'agent'
-              ? '已建 AI 问题卡(未确认,需人核实后再动手)'
-              : `已建${ORIGIN_SHORT[newOrigin]}卡: ${newTitle.trim()}`,
-        )
+        const warns = (card && card.meta_warnings) || []
+        if (warns.length) {
+          notify(`已建 #${card.id}:${card.title || ''} · 建议补充 ${warns.length} 项元信息(见卡片)`)
+        } else {
+          notify(
+            newKind === 'dev' && !showDev
+              ? '已建开发需求卡(默认隐藏,点「开发需求」开关才看得见)'
+              : newOrigin === 'agent'
+                ? '已建 AI 问题卡(未确认,需人核实后再动手)'
+                : path
+                  ? `已从 markdown 建卡: ${card?.title || path}`
+                  : `已建${ORIGIN_SHORT[newOrigin]}卡: ${newTitle.trim()}`,
+          )
+        }
       })
       .catch((e) => setError(e.message))
   }
@@ -2485,12 +2838,35 @@ export default function App() {
   const nRemote = issues.filter((i) => selected.has(i.id) && targetOf(i.mode) === 'remote').length
   const nLocal = selected.size - nRemote
 
+  // 从「论文审阅」面板快速建卡: 协作者看 PDF 时提审阅意见,一句话落成一张卡(论文需求)。
+  // section 指定论文部位,建的卡自动归到该部位。
+  const createIssueFromPaper = (title, section) => {
+    const t = (title || '').trim()
+    if (!t) return Promise.resolve()
+    const payload = { title: t, mode: 'text_simple', priority: 'P1', group: '90_inbox', origin: 'human_l1', kind: 'paper' }
+    if (section) payload.section = section
+    return api.createIssue(payload)
+      .then((card) => { refresh(); notify(`已建卡 #${card.id}${section ? ` (${section})` : ''}: ${t}`); return card })
+      .catch((e) => { setError(e.message); throw e })
+  }
+
+
   return (
     <div className="app">
       <SyncBar notify={notify} />
+      <ConflictBanner conflicts={stats?.id_conflicts || []} refresh={refresh} notify={notify} />
+      {readOnly && (
+        <div className="readonly-bar" role="status">
+          正在只读浏览关联项目「{ws.title || ws.name}」 —— 建卡/改卡/打钩已禁用。
+          在顶部切换器点「✎ 可编辑」解锁,或「本项目」切回。
+        </div>
+      )}
       <div className="topbar">
         <div className="masthead">
-          <h1>{board.title}</h1>
+          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+            <h1>{board.title}</h1>
+            <WorkspaceSwitcher ws={ws} related={related} onSwitch={switchWorkspace} notify={notify} />
+          </div>
           <span className="issue-line">
             {timelines.length > 0 ? (
               <>
@@ -2505,7 +2881,14 @@ export default function App() {
                   ))}
                 </select>
                 {nextEntry ? (
-                  <span className="deadline"> · {nextEntry.label} 北京时间 {formatDateMs(Date.parse(nextEntry.date))}，剩 {daysUntilMs(Date.parse(nextEntry.date)).toFixed(1)} 天</span>
+                  <>
+                    <span className="deadline"> · {nextEntry.label} 北京时间 {formatDateMs(Date.parse(nextEntry.date))}，剩 {daysUntilMs(Date.parse(nextEntry.date)).toFixed(1)} 天</span>
+                    {ddlProgress && (
+                      <span className="ddl-progress" title={`距 ${nextEntry.label} 已过 ${(ddlProgress.ratio * 100).toFixed(0)}%`}>
+                        <span className={`ddl-progress-fill ${ddlProgress.overdue ? 'overdue' : ''}`} style={{ width: `${(ddlProgress.ratio * 100).toFixed(1)}%` }} />
+                      </span>
+                    )}
+                  </>
                 ) : (
                   <span className="muted"> · 全部日期已过</span>
                 )}
@@ -2514,7 +2897,20 @@ export default function App() {
               <>
                 {board.subtitle}
                 {nearestDeadline && (
-                  <span className="deadline"> · {nearestDeadline.milestone || '最近截止'} 北京时间 {formatDeadline(nearestDeadline)}，剩 {daysUntil(nearestDeadline).toFixed(1)} 天</span>
+                  <>
+                    <span className="deadline"> · {nearestDeadline.milestone || '最近截止'} 北京时间 {formatDeadline(nearestDeadline)}，剩 {daysUntil(nearestDeadline).toFixed(1)} 天</span>
+                    {(() => {
+                      const target = deadlineMs(nearestDeadline)
+                      const start = target - 14 * 86400000
+                      const ratio = Math.max(0, Math.min(1, (Date.now() - start) / (14 * 86400000)))
+                      const overdue = Date.now() > target
+                      return (
+                        <span className="ddl-progress" title={`距截止的 14 天窗口已过 ${(ratio * 100).toFixed(0)}%`}>
+                          <span className={`ddl-progress-fill ${overdue ? 'overdue' : ''}`} style={{ width: `${(ratio * 100).toFixed(1)}%` }} />
+                        </span>
+                      )
+                    })()}
+                  </>
                 )}
               </>
             )}
@@ -2619,10 +3015,10 @@ export default function App() {
             <select
               value={filterKind}
               onChange={(e) => setFilterKind(e.target.value)}
-              title="默认是论文需求(开发需求在顶部开关里单独开);开了开发需求后可以只看这一类"
+              title="默认是论文需求(开发需求在顶部开关里单独开);知识文档不进看板,在「知识文档」视图查看"
             >
               <option value="">全部需求类型</option>
-              {Object.entries(NEED_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+              {Object.entries(NEED_LABEL).filter(([k]) => k !== 'doc').map(([k, v]) => <option key={k} value={k}>{v}</option>)}
             </select>
           </div>
           </Fold>
@@ -2693,6 +3089,7 @@ export default function App() {
                       <Card key={i.id} issue={i} byId={byId} onOpen={setOpenId} onToggle={toggle}
                         selected={selected.has(i.id)} onSelect={toggleSelect}
                         onShowRaw={setRawId} onCopyRaw={copyRaw} onReject={setRejectId} onPomo={startPomo}
+                        wsBadge={ws.name !== 'local' ? { name: ws.name, title: ws.title || ws.name } : null}
                         onDragStart={setDraggingId} dragging={draggingId === i.id} />
                     ))}
                   </div>
@@ -2703,11 +3100,19 @@ export default function App() {
         })}
       </div>
 
-      <Fold id="newissue" className="fold-newissue" title="快速新建" en="New Card" summary="回车或点创建">
+      <Fold id="newissue" className="fold-newissue" title="快速新建" en="New Card" summary="回车或点创建 · 可传 markdown 文件路径">
       <div className="new-issue-bar">
         <input placeholder="快速新建 issue(回车或点创建)" value={newTitle}
           onChange={(e) => setNewTitle(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && createIssue()} />
+          onCompositionStart={() => setComposing(true)}
+          onCompositionEnd={() => setComposing(false)}
+          onKeyDown={(e) => e.key === 'Enter' && !composing && createIssue()} />
+        <input placeholder="或 markdown 文件路径(回车建卡,标题可留空)" value={newMdPath}
+          title="服务端可读的 .md 路径: frontmatter 作默认元信息,正文作卡片内容,缺标题从第一个 # 推断"
+          onChange={(e) => setNewMdPath(e.target.value)}
+          onCompositionStart={() => setComposing(true)}
+          onCompositionEnd={() => setComposing(false)}
+          onKeyDown={(e) => e.key === 'Enter' && !composing && createIssue()} />
         <select value={newGroup} onChange={(e) => setNewGroup(e.target.value)}>
           {[...new Set(['90_inbox', ...groups])].map((g) => <option key={g} value={g}>{groupLabel(g)}</option>)}
         </select>

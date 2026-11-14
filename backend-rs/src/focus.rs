@@ -1,7 +1,7 @@
 //! 番茄钟 / 聚焦模式 —— 状态存在 `revision_plan/.board_focus.json`(与 Python 版同文件)。
 use std::path::PathBuf;
 
-use serde_json::{json, Value as Json};
+use serde_json::{Value as Json, json};
 
 const CHEERS: [&str; 9] = [
     "删掉一段比写一段更能提分。",
@@ -60,19 +60,29 @@ impl Focus {
     }
 
     pub fn remaining_seconds(state: &Json) -> Option<i64> {
-        let phase = state.get("phase").and_then(|v| v.as_str()).unwrap_or("idle");
+        let phase = state
+            .get("phase")
+            .and_then(|v| v.as_str())
+            .unwrap_or("idle");
         let started = state.get("started_at").and_then(|v| v.as_str())?;
         if phase == "idle" || started.is_empty() || started == "null" {
             return None;
         }
         let t = parse_started(started)?;
         let elapsed = (chrono::Utc::now() - t).num_seconds();
-        let minutes = state.get("minutes").and_then(|v| v.as_f64()).unwrap_or(25.0);
+        let minutes = state
+            .get("minutes")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(25.0);
         Some((minutes * 60.0 - elapsed as f64) as i64)
     }
 
     pub fn append_log(state: &mut Json, kind: &str, text: &str, issue_id: Option<i64>) {
-        let mut log = state.get("log").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let mut log = state
+            .get("log")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
         if log.len() > 49 {
             log = log[log.len() - 49..].to_vec();
         }
@@ -103,12 +113,18 @@ fn parse_started(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
         return Some(dt.with_timezone(&chrono::Utc));
     }
     if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(&s2, "%Y-%m-%dT%H:%M:%S") {
-        return Some(chrono::DateTime::from_naive_utc_and_offset(naive, chrono::Utc));
+        return Some(chrono::DateTime::from_naive_utc_and_offset(
+            naive,
+            chrono::Utc,
+        ));
     }
     // Python 写的是 `focus._now().isoformat()` -> "+00:00" 结尾,上面已覆盖;
     // 老数据可能是不带时区的本地时间,按 UTC 兜底。
     if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f") {
-        return Some(chrono::DateTime::from_naive_utc_and_offset(naive, chrono::Utc));
+        return Some(chrono::DateTime::from_naive_utc_and_offset(
+            naive,
+            chrono::Utc,
+        ));
     }
     None
 }

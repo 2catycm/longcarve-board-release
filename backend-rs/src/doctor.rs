@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use serde_yaml::{Mapping, Value};
 use walkdir::WalkDir;
 
-use crate::model::{card_filename, dump_card, split_frontmatter, Card};
+use crate::model::{Card, card_filename, dump_card, split_frontmatter};
 
 struct Entry {
     path: PathBuf,
@@ -80,7 +80,10 @@ pub fn run(cards_dir: &Path, fix: bool) -> i32 {
         let relp = rel(cards_dir, &e.path);
         if e.broken {
             problems += 1;
-            println!("[坏] {} —— frontmatter 解析失败,doctor 无从下手,请手工修 YAML", relp);
+            println!(
+                "[坏] {} —— frontmatter 解析失败,doctor 无从下手,请手工修 YAML",
+                relp
+            );
             i += 1;
             continue;
         }
@@ -92,12 +95,25 @@ pub fn run(cards_dir: &Path, fix: bool) -> i32 {
                     next += 1;
                     let mut meta = e.meta.clone().unwrap_or_default();
                     meta.insert(Value::String("id".into()), Value::Number(cid.into()));
-                    let title = meta.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    let mut dest = e.path.parent().unwrap_or(cards_dir).join(card_filename(cid, &title));
+                    let title = meta
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let mut dest = e
+                        .path
+                        .parent()
+                        .unwrap_or(cards_dir)
+                        .join(card_filename(cid, &title));
                     if dest == e.path {
                         dest = e.path.with_file_name(format!("{}_{}.md", cid, "untitled"));
                     }
-                    let card = Card { id: cid, meta, body: e.body.clone(), path: dest.clone() };
+                    let card = Card {
+                        id: cid,
+                        meta,
+                        body: e.body.clone(),
+                        path: dest.clone(),
+                    };
                     match std::fs::write(&dest, dump_card(&card)) {
                         Ok(()) => {
                             if dest != e.path {
@@ -122,16 +138,28 @@ pub fn run(cards_dir: &Path, fix: bool) -> i32 {
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string();
-                    let dest = e.path.parent().unwrap_or(cards_dir).join(card_filename(id, &title));
+                    let dest = e
+                        .path
+                        .parent()
+                        .unwrap_or(cards_dir)
+                        .join(card_filename(id, &title));
                     match std::fs::rename(&e.path, &dest) {
                         Ok(()) => {
                             fixed += 1;
-                            println!("[改名] {} -> {}(id 不变, #{} 的回链仍然有效)", relp, rel(cards_dir, &dest), id);
+                            println!(
+                                "[改名] {} -> {}(id 不变, #{} 的回链仍然有效)",
+                                relp,
+                                rel(cards_dir, &dest),
+                                id
+                            );
                         }
                         Err(err) => println!("[改名失败] {} —— {}", relp, err),
                     }
                 } else {
-                    let hint_txt = e.hint.map(|h| h.to_string()).unwrap_or_else(|| "无".to_string());
+                    let hint_txt = e
+                        .hint
+                        .map(|h| h.to_string())
+                        .unwrap_or_else(|| "无".to_string());
                     println!(
                         "[不一致] {} —— 文件名前缀 {} 与 id {} 不一致,加 `--fix` 按 id 重命名",
                         relp, hint_txt, id
@@ -148,9 +176,15 @@ pub fn run(cards_dir: &Path, fix: bool) -> i32 {
         return 0;
     }
     if fix {
-        println!("doctor: 报出 {} 处,已修 {} 处(撞号需人工定夺,未动)", problems, fixed);
+        println!(
+            "doctor: 报出 {} 处,已修 {} 处(撞号需人工定夺,未动)",
+            problems, fixed
+        );
     } else {
-        println!("doctor: 报出 {} 处;加 `--fix` 可自动补号与按 id 重命名(撞号仍需人工)", problems);
+        println!(
+            "doctor: 报出 {} 处;加 `--fix` 可自动补号与按 id 重命名(撞号仍需人工)",
+            problems
+        );
     }
     1
 }
@@ -183,8 +217,18 @@ fn collect(cards_dir: &Path) -> Vec<Entry> {
             },
             None => (None, String::new(), true),
         };
-        let id = meta.as_ref().and_then(|m| m.get("id")).and_then(crate::model::as_i64);
-        out.push(Entry { path, id, hint, meta, body, broken });
+        let id = meta
+            .as_ref()
+            .and_then(|m| m.get("id"))
+            .and_then(crate::model::as_i64);
+        out.push(Entry {
+            path,
+            id,
+            hint,
+            meta,
+            body,
+            broken,
+        });
     }
     out
 }
@@ -203,5 +247,7 @@ fn file_id_hint(path: &Path) -> Option<i64> {
 }
 
 fn rel(base: &Path, p: &Path) -> String {
-    p.strip_prefix(base).map(|x| x.to_string_lossy().to_string()).unwrap_or_else(|_| p.to_string_lossy().to_string())
+    p.strip_prefix(base)
+        .map(|x| x.to_string_lossy().to_string())
+        .unwrap_or_else(|_| p.to_string_lossy().to_string())
 }

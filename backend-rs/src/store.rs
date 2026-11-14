@@ -12,20 +12,41 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::UNIX_EPOCH;
 
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+
 use serde_yaml::Value;
 use walkdir::WalkDir;
 
-use crate::model::{card_filename, dump_card, parse_card, Card};
+use crate::model::{Card, card_filename, dump_card, parse_card};
+
+fn ctime_ns(meta: &std::fs::Metadata) -> i128 {
+    #[cfg(unix)]
+    {
+        meta.ctime() as i128 * 1_000_000_000 + meta.ctime_nsec() as i128
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        0
+    }
+}
 
 #[derive(Clone)]
 struct FileStat {
     path: PathBuf,
     mtime_ns: i128,
+    /// 变更时间。**指纹必须带它**: `rsync -a` / `tar -x` / 备份回滚都能把 mtime
+    /// 原样复原(等长改写的 size 也不变),而 `utime` 改不了 ctime。
+    /// 少了这一项,一次"等长改写 + mtime 复原"就会让索引永久停在旧内容上,
+    /// 且因为指纹没变,连 60 秒循环也发现不了(2026-11-15 实测复现,卡 #567)。
+    ctime_ns: i128,
     size: u64,
 }
 
 struct CacheEntry {
     mtime_ns: i128,
+    ctime_ns: i128,
     size: u64,
     card: Arc<Card>,
 }
@@ -38,7 +59,26 @@ pub struct Snapshot {
     pub blocks: HashMap<i64, Vec<i64>>,
     /// 本轮扫描跳过的文件(YAML 坏了 / id 撞车)。静默丢掉一张任务卡很危险,所以报出来。
     pub problems: Vec<ScanProblem>,
+    /// id 冲突明细: id -> 所有占用该 id 的文件(含被保留的那张)。供前端同屏展示+自动修复。
+    /// 只有真撞号(≥2 个文件同 id)才会出现在这里。
+    pub conflicts: HashMap<i64, Vec<ConflictFile>>,
     pub fingerprint: String,
+}
+
+/// 冲突文件的一条记录。created 来自 frontmatter(没有就留空),用于前端「按创建时间」裁决。
+#[derive(Clone)]
+pub struct ConflictFile {
+    /// 相对 cards_dir 的路径
+    pub rel: String,
+    /// 绝对路径(resolve 时直接用)
+    pub abs: PathBuf,
+    pub title: String,
+    /// frontmatter 的 created(ISO 字符串,可能为空)
+    pub created: String,
+    /// 文件 mtime 纳秒(created 缺失时的兜底排序键)
+    pub mtime_ns: i128,
+    /// 是否是本轮被保留(进了 cards)的那张 —— 另一张/几张是被忽略的
+    pub kept: bool,
 }
 
 /// 扫描时发现的异常 —— `/api/stats` 的 `broken_cards` 就是它。
@@ -77,7 +117,10 @@ impl Store {
         if !self.cards_dir.exists() {
             return out;
         }
-        for entry in WalkDir::new(&self.cards_dir).into_iter().filter_map(|e| e.ok()) {
+        for entry in WalkDir::new(&self.cards_dir)
+            .into_iter()
+            .filter_map(|e| e.ok())
+        {
             if !entry.file_type().is_file() {
                 continue;
             }
@@ -90,7 +133,12 @@ impl Store {
                 continue;
             }
             if let Ok(rel) = path.strip_prefix(&self.cards_dir) {
-                if rel.components().next().map(|c| c.as_os_str() == "_archive").unwrap_or(false) {
+                if rel
+                    .components()
+                    .next()
+                    .map(|c| c.as_os_str() == "_archive")
+                    .unwrap_or(false)
+                {
                     continue;
                 }
             }
@@ -104,7 +152,14 @@ impl Store {
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map(|d| d.as_nanos() as i128)
                 .unwrap_or(0);
-            out.push(FileStat { path, mtime_ns, size: meta.len() });
+            // Unix 上使用 inode ctime；其他平台退回 0，不影响原有 mtime 检测。
+            let ctime_ns = ctime_ns(&meta);
+            out.push(FileStat {
+                path,
+                mtime_ns,
+                ctime_ns,
+                size: meta.len(),
+            });
         }
         // Python: sorted(Path) 在 posix 上按完整路径字符串比较;UTF-8 字节序 == 码位序
         out.sort_by(|a, b| a.path.to_string_lossy().cmp(&b.path.to_string_lossy()));
@@ -116,6 +171,7 @@ impl Store {
         for f in files {
             f.path.to_string_lossy().hash(&mut h);
             f.mtime_ns.hash(&mut h);
+            f.ctime_ns.hash(&mut h);
             f.size.hash(&mut h);
         }
         format!("{:016x}", h.finish())
@@ -148,6 +204,8 @@ impl Store {
         let mut cards: HashMap<i64, Arc<Card>> = HashMap::new();
         let mut order: Vec<i64> = Vec::new();
         let mut problems: Vec<ScanProblem> = Vec::new();
+        // id -> 占用该 id 的文件列表(含被保留与被忽略的)。扫完只保留 ≥2 个的作为冲突。
+        let mut by_id_files: HashMap<i64, Vec<ConflictFile>> = HashMap::new();
         for f in files {
             let rel = f
                 .path
@@ -156,28 +214,37 @@ impl Store {
                 .unwrap_or_else(|_| f.path.to_string_lossy().to_string());
             let hit = cache
                 .get(&f.path)
-                .filter(|e| e.mtime_ns == f.mtime_ns && e.size == f.size)
+                .filter(|e| {
+                    e.mtime_ns == f.mtime_ns && e.ctime_ns == f.ctime_ns && e.size == f.size
+                })
                 .map(|e| e.card.clone());
             let card = match hit {
                 Some(c) => c,
-                None => match parse_card(&f.path) {
-                    Some(c) => {
-                        let arc = Arc::new(c);
-                        cache.insert(
-                            f.path.clone(),
-                            CacheEntry { mtime_ns: f.mtime_ns, size: f.size, card: arc.clone() },
-                        );
-                        arc
-                    }
-                    None => {
-                        problems.push(ScanProblem {
+                None => {
+                    match parse_card(&f.path) {
+                        Some(c) => {
+                            let arc = Arc::new(c);
+                            cache.insert(
+                                f.path.clone(),
+                                CacheEntry {
+                                    mtime_ns: f.mtime_ns,
+                                    ctime_ns: f.ctime_ns,
+                                    size: f.size,
+                                    card: arc.clone(),
+                                },
+                            );
+                            arc
+                        }
+                        None => {
+                            problems.push(ScanProblem {
                             path: rel,
                             reason: "frontmatter 解析失败或缺少 id(常见原因: YAML 值里有未加引号的冒号)".to_string(),
                             fatal: true,
                         });
-                        continue;
+                            continue;
+                        }
                     }
-                },
+                }
             };
             // id 与文件名前缀必须一致(文件名是 3 位补零,所以按数值比,不按字符串比)。
             // 不一致**不丢卡** —— 卡还在,只是提醒: 这种文件早晚让人 grep 错、改名改错。
@@ -194,7 +261,27 @@ impl Store {
                 }
             }
             // id 冲突时保留先扫到的(文件名排序稳定)
-            if !cards.contains_key(&card.id) {
+            let kept = !cards.contains_key(&card.id);
+            // 记录这张文件占用的 id(无论保留还是忽略),供冲突面板用
+            by_id_files.entry(card.id).or_default().push(ConflictFile {
+                rel: rel.clone(),
+                abs: f.path.clone(),
+                title: card
+                    .meta
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                created: card
+                    .meta
+                    .get("created")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                mtime_ns: f.mtime_ns,
+                kept,
+            });
+            if kept {
                 order.push(card.id);
                 cards.insert(card.id, card);
             } else {
@@ -242,7 +329,37 @@ impl Store {
         for ids in blocks.values_mut() {
             ids.sort();
         }
-        Arc::new(Snapshot { cards, order, children, blocks, problems, fingerprint: fp })
+        // 只留真冲突(≥2 文件占同一 id);每组按 created→mtime 升序,方便前端"最早的留着"。
+        // created 为空(frontmatter 没写)视为"未知创建时间",排到**最后** —— 这类卡往往是
+        // 迁移残留/手搓的,不该因为"空字符串排在最前"而被当成最早、反而保留它、把真卡改号。
+        let mut conflicts: HashMap<i64, Vec<ConflictFile>> = HashMap::new();
+        for (id, mut group) in by_id_files {
+            if group.len() >= 2 {
+                group.sort_by(|a, b| {
+                    let ka = if a.created.is_empty() {
+                        "9999".to_string()
+                    } else {
+                        a.created.clone()
+                    };
+                    let kb = if b.created.is_empty() {
+                        "9999".to_string()
+                    } else {
+                        b.created.clone()
+                    };
+                    ka.cmp(&kb).then(a.mtime_ns.cmp(&b.mtime_ns))
+                });
+                conflicts.insert(id, group);
+            }
+        }
+        Arc::new(Snapshot {
+            cards,
+            order,
+            children,
+            blocks,
+            problems,
+            conflicts,
+            fingerprint: fp,
+        })
     }
 
     /// 写卡片: 落盘 + 让缓存失效(下一次请求必定重读)。
@@ -252,15 +369,21 @@ impl Store {
     }
 
     pub fn update_review<F>(&self, id: i64, update: F) -> Result<Card, crate::handlers::AppError>
-    where F: FnOnce(&mut Card) -> Result<(), crate::handlers::AppError> {
+    where
+        F: FnOnce(&mut Card) -> Result<(), crate::handlers::AppError>,
+    {
         let _guard = self.write_lock.lock().unwrap();
         let snapshot = self.snapshot();
-        let current = snapshot.cards.get(&id)
+        let current = snapshot
+            .cards
+            .get(&id)
             .ok_or_else(|| crate::handlers::AppError::new(404, "card not found"))?;
-        let mut card = crate::model::parse_card(&current.path)
-            .ok_or_else(|| crate::handlers::AppError::new(409, "card changed or invalid; reload"))?;
+        let mut card = crate::model::parse_card(&current.path).ok_or_else(|| {
+            crate::handlers::AppError::new(409, "card changed or invalid; reload")
+        })?;
         update(&mut card)?;
-        self.write_card_inner(&card).map_err(|e| crate::handlers::AppError::new(500, e.to_string()))?;
+        self.write_card_inner(&card)
+            .map_err(|e| crate::handlers::AppError::new(500, e.to_string()))?;
         Ok(card)
     }
 
@@ -317,25 +440,48 @@ impl Store {
     }
 
     pub fn next_id(&self) -> i64 {
-        self.reserved_ids().iter().cloned().max().map(|m| m + 1).unwrap_or(1)
+        self.reserved_ids()
+            .iter()
+            .cloned()
+            .max()
+            .map(|m| m + 1)
+            .unwrap_or(1)
     }
 
-    pub fn create_card(&self, mut meta: serde_yaml::Mapping, body: &str, group: Option<&str>) -> std::io::Result<Card> {
+    pub fn create_card(
+        &self,
+        mut meta: serde_yaml::Mapping,
+        body: &str,
+        group: Option<&str>,
+    ) -> std::io::Result<Card> {
         let _guard = self.write_lock.lock().unwrap();
-        let title = meta.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let group_dir = group.unwrap_or(crate::model::DEFAULT_GROUP).trim().trim_matches('/');
+        let title = meta
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let group_dir = group
+            .unwrap_or(crate::model::DEFAULT_GROUP)
+            .trim()
+            .trim_matches('/');
         // 服务端是唯一分配者: 分配完立刻查这个号/这个文件有没有被占,占了就 +1 再来。
         // 没有这一步,两个 agent 同时建卡会各自算出同一个 max+1(本仓撞过三对:
         // #358 / #419 / #429,被撞掉的那张卡等于没写)。
         let reserved = self.reserved_ids();
         let mut cid = self.next_id();
-        let mut path = self.cards_dir.join(group_dir).join(card_filename(cid, &title));
+        let mut path = self
+            .cards_dir
+            .join(group_dir)
+            .join(card_filename(cid, &title));
         for _ in 0..100 {
             if !reserved.contains(&cid) && !path.exists() {
                 break;
             }
             cid += 1;
-            path = self.cards_dir.join(group_dir).join(card_filename(cid, &title));
+            path = self
+                .cards_dir
+                .join(group_dir)
+                .join(card_filename(cid, &title));
         }
         if path.exists() {
             return Err(std::io::Error::new(
@@ -345,33 +491,106 @@ impl Store {
         }
         meta.insert(Value::String("id".into()), Value::Number(cid.into()));
         if !meta.contains_key("origin") {
-            meta.insert(Value::String("origin".into()), Value::String("agent".into()));
+            meta.insert(
+                Value::String("origin".into()),
+                Value::String("agent".into()),
+            );
         }
         if !meta.contains_key("created") {
-            meta.insert(Value::String("created".into()), Value::String(crate::model::now_iso().into()));
+            meta.insert(
+                Value::String("created".into()),
+                Value::String(crate::model::now_iso().into()),
+            );
         }
-        meta.insert(Value::String("updated".into()), Value::String(crate::model::now_iso().into()));
-        let card = Card { id: cid, meta, body: body.to_string(), path };
+        meta.insert(
+            Value::String("updated".into()),
+            Value::String(crate::model::now_iso().into()),
+        );
+        let card = Card {
+            id: cid,
+            meta,
+            body: body.to_string(),
+            path,
+        };
         self.write_card_inner(&card)?;
         Ok(card)
     }
 
     pub fn archive_card(&self, card: &Card) -> std::io::Result<()> {
         let _guard = self.write_lock.lock().unwrap();
-        let rel = card.path.strip_prefix(&self.cards_dir).unwrap_or(&card.path);
+        let rel = card
+            .path
+            .strip_prefix(&self.cards_dir)
+            .unwrap_or(&card.path);
         let mut dest = self.archive_dir.join(rel);
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let mut n = 1;
         while dest.exists() {
-            let stem = card.path.file_stem().and_then(|s| s.to_str()).unwrap_or("card");
+            let stem = card
+                .path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("card");
             dest = dest.with_file_name(format!("{}-{}.md", stem, n));
             n += 1;
         }
         std::fs::rename(&card.path, &dest)?;
         self.invalidate(&card.path);
         Ok(())
+    }
+
+    /// 解冲突: 把指定路径的卡片重编到一个全新 id(当前最大号 +1 起,保证不再撞)。
+    /// 同时改 frontmatter 的 id、按新 id 重命名文件。返回 (旧id, 新id, 新路径)。
+    ///
+    /// abs_path 必须是当前 cards_dir 下真实存在的 .md 文件。调用方(handler)负责确认
+    /// 它确实是某个冲突组的成员,避免误改无辜文件。
+    pub fn renumber_card(&self, abs_path: &Path) -> std::io::Result<(i64, i64, PathBuf)> {
+        let _guard = self.write_lock.lock().unwrap();
+        let mut card = parse_card(abs_path).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("解析失败: {}", abs_path.display()),
+            )
+        })?;
+        let old_id = card.id;
+        // 新号: 全局保留号 +1,再逐个探测避免 race
+        let reserved = self.reserved_ids();
+        let mut nid = reserved.iter().cloned().max().map(|m| m + 1).unwrap_or(1);
+        let title = card
+            .meta
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let dir = abs_path.parent().unwrap_or(&self.cards_dir).to_path_buf();
+        let mut new_path = dir.join(card_filename(nid, &title));
+        for _ in 0..1000 {
+            if !reserved.contains(&nid) && !new_path.exists() {
+                break;
+            }
+            nid += 1;
+            new_path = dir.join(card_filename(nid, &title));
+        }
+        // 改 id + updated,写到新文件,删旧文件
+        card.id = nid;
+        card.meta
+            .insert(Value::String("id".into()), Value::Number(nid.into()));
+        card.meta.insert(
+            Value::String("updated".into()),
+            Value::String(crate::model::now_iso().into()),
+        );
+        card.path = new_path.clone();
+        let text = dump_card(&card);
+        atomic_write(&new_path, &text)?;
+        // 旧文件移除(新旧不同名时);同名则 atomic_write 已覆盖
+        if abs_path != new_path {
+            std::fs::remove_file(abs_path)?;
+        }
+        self.invalidate(abs_path);
+        self.invalidate(&new_path);
+        Ok((old_id, nid, new_path))
     }
 }
 
