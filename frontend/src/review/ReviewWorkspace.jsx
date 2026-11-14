@@ -49,10 +49,10 @@ const STAGE = {
 }
 const STAGE_ORDER = ['todo', 'active', 'final', 'submitted']
 const VIEWS = [
-  ['overview', '总览', '审稿人 × 主题推进矩阵'],
-  ['plan', '回复', '把 Q/W 归纳成主题级 comment，8h 初步回复'],
-  ['focus', '聚焦', '按待办阶段排队，先处理最紧急的'],
-  ['list', '议题', '按主题分组的完整列表'],
+  ['overview', '总览', '审稿人 × 主题级 comment 回复矩阵'],
+  ['plan', '回复', '12 条主题级 comment 与 W/Q 覆盖映射'],
+  ['focus', '聚焦', '只处理需要发布的 comment'],
+  ['list', '原始意见', '26 条 Q/W 证据与编号索引（非待办）'],
 ]
 const SKIN_KEY = 'board.reviewSkin'
 const VIEW_KEY = 'board.reviewView'
@@ -400,19 +400,26 @@ function IssueRow({ entry, topics, items, onOpen, onJump }) {
 
 /* ---------------- 总览: 审稿人卡 + 主题×审稿人矩阵 ---------------- */
 
-function OverviewView({ reviewers, topics, cards, items, reviewer, onPickReviewer, onPickCell }) {
+function countPlanStages(entries) {
+  const counts = { todo: 0, active: 0, final: 0, submitted: 0 }
+  entries.forEach((e) => { counts[e.stage] += 1 })
+  return counts
+}
+
+function OverviewView({ reviewers, topics, entries, reviewer, onPickReviewer, onPickCell }) {
+  const allCounts = countPlanStages(entries)
   return (
     <div className="rv-overview">
       <div className="rv-rcards">
         <button type="button" className={`rv-rcard rv-rcard-all ${reviewer === 'all' ? 'active' : ''}`}
           onClick={() => onPickReviewer('all')}>
           <div className="rv-rcard-top"><span className="rv-avatar">All</span><strong>全部审稿人</strong></div>
-          <div className="rv-rcard-num">{cards.length}<small> 个议题</small></div>
-          <SegBar counts={countStages(cards)} total={cards.length} />
+          <div className="rv-rcard-num">{entries.length}<small> 条 comment</small></div>
+          <SegBar counts={allCounts} total={entries.length} />
         </button>
         {reviewers.map((r) => {
-          const rc = cards.filter((c) => cardReviewer(c) === r.id)
-          const counts = countStages(rc)
+          const rc = entries.filter((e) => e.sug.reviewer === r.id)
+          const counts = countPlanStages(rc)
           const ri = ratingInfo(r.rating)
           const ci = confidenceInfo(r.confidence)
           const si = subInfo('soundness', r.soundness)
@@ -435,8 +442,8 @@ function OverviewView({ reviewers, topics, cards, items, reviewer, onPickReviewe
 
       <div className="rv-panel rv-matrix-panel">
         <div className="rv-panel-head">
-          主题 × 审稿人 推进矩阵
-          <span className="rv-panel-hint">点击单元格进入该交叉区的议题列表</span>
+          主题 × 审稿人 回复矩阵
+          <span className="rv-panel-hint">每个单元格都是要发布的主题级 comment，不是原始 Q/W 数量</span>
         </div>
         <div className="rv-matrix-wrap">
           <table className="rv-matrix">
@@ -449,7 +456,7 @@ function OverviewView({ reviewers, topics, cards, items, reviewer, onPickReviewe
             </thead>
             <tbody>
               {topics.map((t) => {
-                const all = cards.filter((c) => (t.keys || []).includes(c.review?.key))
+                const all = entries.filter((e) => e.sug.topicIds.includes(t.id))
                 return (
                   <tr key={t.id}>
                     <th className="rv-matrix-topic" title={`${t.zh}\n${t.en || ''}`}>
@@ -457,13 +464,13 @@ function OverviewView({ reviewers, topics, cards, items, reviewer, onPickReviewe
                       <span className="rv-matrix-tname"><b>{t.id}</b> {firstClause(t.zh)}</span>
                     </th>
                     {reviewers.map((r) => {
-                      const cell = all.filter((c) => cardReviewer(c) === r.id)
-                      const counts = countStages(cell)
+                      const cell = all.filter((e) => e.sug.reviewer === r.id)
+                      const counts = countPlanStages(cell)
                       return (
                         <td key={r.id}>
                           {cell.length ? (
                             <button type="button" className="rv-cell" onClick={() => onPickCell(t.id, r.id)}
-                              title={`${t.id} × ${r.id}: ${cell.length} 议题 · 已粘贴 ${counts.submitted} · 定稿待贴 ${counts.final} · 讨论中 ${counts.active} · 未开始 ${counts.todo}`}>
+                              title={`${t.id} × ${r.id}: ${cell.length} 条 comment · 已粘贴 ${counts.submitted} · 定稿待贴 ${counts.final} · 草稿中 ${counts.active} · 未起草 ${counts.todo}`}>
                               <span className="rv-cell-frac">{counts.submitted}<small>/{cell.length}</small></span>
                               <SegBar counts={counts} total={cell.length} />
                             </button>
@@ -472,11 +479,13 @@ function OverviewView({ reviewers, topics, cards, items, reviewer, onPickReviewe
                       )
                     })}
                     <td>
-                      <button type="button" className="rv-cell rv-cell-total" onClick={() => onPickCell(t.id, 'all')}
-                        title={`${t.id} 全部审稿人`}>
-                        <span className="rv-cell-frac">{countStages(all).submitted}<small>/{all.length}</small></span>
-                        <SegBar counts={countStages(all)} total={all.length} />
-                      </button>
+                      {all.length ? (
+                        <button type="button" className="rv-cell rv-cell-total" onClick={() => onPickCell(t.id, 'all')}
+                          title={`${t.id} 全部审稿人`}>
+                          <span className="rv-cell-frac">{countPlanStages(all).submitted}<small>/{all.length}</small></span>
+                          <SegBar counts={countPlanStages(all)} total={all.length} />
+                        </button>
+                      ) : <span className="rv-cell rv-cell-empty">—</span>}
                     </td>
                   </tr>
                 )
@@ -488,7 +497,7 @@ function OverviewView({ reviewers, topics, cards, items, reviewer, onPickReviewe
           {STAGE_ORDER.map((k) => (
             <span key={k} className="rv-legend-item"><i className={`rv-seg ${STAGE[k].cls}`} />{STAGE[k].label}</span>
           ))}
-          <span className="rv-legend-item rv-muted">单元格数字 = 已粘贴 / 议题数</span>
+          <span className="rv-legend-item rv-muted">单元格数字 = 已粘贴 / comment 数</span>
         </div>
       </div>
     </div>
@@ -497,15 +506,42 @@ function OverviewView({ reviewers, topics, cards, items, reviewer, onPickReviewe
 
 /* ---------------- 聚焦: 按阶段排队的待办 ---------------- */
 
-function FocusView({ groups, topics, items, onOpen, onStart, onJump }) {
+function PlanFocusRow({ entry, onOpen, onJump }) {
+  const { sug, card } = entry
+  const reviewer = sug.scope === 'general' ? '全体审稿人' : `Reviewer ${sug.reviewer}`
+  const refs = sug.scope === 'general'
+    ? '共性问题与修订总览'
+    : `${sug.weaknessKeys.length} 个 Weakness · ${sug.questionKeys.length} 个 Question`
+  return (
+    <div className={`rv-row ${STAGE[entry.stage].cls}`} onClick={onOpen} role="button" tabIndex={0}
+      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpen() } }}>
+      <span className="rv-row-rvw">{sug.scope === 'general' ? 'All' : String(sug.reviewer).slice(0, 2)}</span>
+      <span className="rv-row-main">
+        <span className="rv-row-title">{sug.title}</span>
+        <span className="rv-row-meta">{reviewer} · {refs}</span>
+      </span>
+      <StagePill stage={entry.stage} />
+      {card && (
+        <button type="button" className="rv-cardjump" title={`在 Board 中打开回复卡 #${card.card_id}`}
+          onClick={(e) => { e.stopPropagation(); onJump?.(card.card_id) }}>#{card.card_id} ↗</button>
+      )}
+      <span className="rv-row-go">{card ? '编辑' : '创建'} →</span>
+    </div>
+  )
+}
+
+function FocusView({ groups, onOpenEntry, onJump }) {
   const actionable = [
     ['final', '定稿待贴 · 复制到 OpenReview 并标记', groups.final],
-    ['active', '讨论中 · 继续打磨成作者定稿', groups.active],
-    ['todo', '未开始 · 先起草第一条回应', groups.todo],
+    ['active', '草稿中 · 继续打磨成作者定稿', groups.active],
+    ['todo', '未起草 · 创建主题级回复卡', groups.todo],
   ]
   const done = groups.submitted
   return (
     <div className="rv-focus">
+      <div className="rv-focus-scope">
+        这里只有需要发布的主题级 comment；原始 Q/W 已合并到各条评论内部，不再单独形成待办。
+      </div>
       {actionable.map(([stage, label, list]) => (
         <section className={`rv-focus-group ${STAGE[stage].cls}`} key={stage}>
           <div className="rv-focus-head">
@@ -514,9 +550,8 @@ function FocusView({ groups, topics, items, onOpen, onStart, onJump }) {
             <span className="rv-focus-count">{list.length}</span>
           </div>
           {list.length ? list.map((entry) => (
-            <IssueRow key={entry.type === 'card' ? entry.card.card_id : entry.item.key}
-              entry={entry} topics={topics} items={items} onJump={onJump}
-              onOpen={() => (entry.type === 'card' ? onOpen(entry.card) : onStart(entry.item.key))} />
+            <PlanFocusRow key={entry.sug.id} entry={entry} onJump={onJump}
+              onOpen={() => onOpenEntry(entry)} />
           )) : <div className="rv-focus-none">这一阶段没有待办 ✓</div>}
         </section>
       ))}
@@ -527,8 +562,8 @@ function FocusView({ groups, topics, items, onOpen, onStart, onJump }) {
           <span className="rv-focus-count">{done.length}</span>
         </div>
         {done.length ? done.map((entry) => (
-          <IssueRow key={entry.card.card_id} entry={entry} topics={topics} items={items} onJump={onJump}
-            onOpen={() => onOpen(entry.card)} />
+          <PlanFocusRow key={entry.sug.id} entry={entry} onJump={onJump}
+            onOpen={() => onOpenEntry(entry)} />
         )) : <div className="rv-focus-none">还没有已粘贴的回应</div>}
       </section>
     </div>
@@ -541,6 +576,9 @@ function ListView({ groups, topics, items, expanded, onToggle, onToggleAll, onOp
   const allOpen = groups.length > 0 && groups.every((g) => expanded.has(g.id))
   return (
     <div className="rv-list">
+      <div className="rv-focus-scope">
+        这里仅用于查阅原始审稿意见、证据和卡片编号。实际发布请回到「回复」或「聚焦」处理主题级 comment。
+      </div>
       <div className="rv-toolbar" role="tablist" aria-label="讨论状态">
         {TABS.map(([k, label]) => (
           <button key={k} role="tab" aria-selected={tab === k}
@@ -548,7 +586,7 @@ function ListView({ groups, topics, items, expanded, onToggle, onToggleAll, onOp
             {label}
           </button>
         ))}
-        <span className="rv-list-count">{total} 个议题</span>
+        <span className="rv-list-count">{total} 条原始 Q/W · 非发布任务</span>
         <button type="button" className="rv-expand-all" onClick={onToggleAll}>
           {allOpen ? '收起全部' : '展开全部'}
         </button>
@@ -772,7 +810,6 @@ export default function ReviewWorkspace({ initialFilter = null, onJumpCard = nul
       && (!query || `${i.en} ${i.zh}`.toLowerCase().includes(query)))
   }, [cards, items, reviewer, topic, query, tab, topics])
 
-  const rawCounts = useMemo(() => countStages(scopedCards), [scopedCards])
   // 主目标按主题级 comment 统计，而不是把每条 Q/W 当成一个必须单独发布的议题。
   const planSuggestions = useMemo(
     () => buildSuggestedPlan(reviewers, items, topics), [reviewers, items, topics],
@@ -784,6 +821,26 @@ export default function ReviewWorkspace({ initialFilter = null, onJumpCard = nul
     return counts
   }, [responseCards, planSuggestions.length])
   const goalTotal = Math.max(planSuggestions.length, responseCards.length)
+
+  // 12 条 comment 是所有主视图的唯一工作单元；card 为空表示尚未创建回复卡。
+  const planEntries = useMemo(() => planSuggestions.map((sug) => {
+    const card = responseCards.find((c) => c.review?.plan_id === sug.id) || null
+    return { sug, card, stage: card ? stageOf(card) : 'todo' }
+  }), [planSuggestions, responseCards])
+  const visiblePlanEntries = useMemo(() => planEntries.filter((entry) => {
+    const { sug } = entry
+    if (reviewer !== 'all' && sug.reviewer !== reviewer) return false
+    if (topic !== 'all' && !sug.topicIds.includes(topic)) return false
+    if (query) {
+      const coveredText = sug.covers.map((key) => {
+        const item = originalFor(key, items)
+        return `${item?.en || ''} ${item?.zh || ''}`
+      }).join(' ')
+      const text = `${sug.title} ${sug.note} ${coveredText}`.toLowerCase()
+      if (!text.includes(query)) return false
+    }
+    return true
+  }), [planEntries, reviewer, topic, query, items])
 
   // 排序: 主题顺序 → 审稿人顺序 → 卡号
   const sortEntries = useCallback((entries) => {
@@ -805,20 +862,12 @@ export default function ReviewWorkspace({ initialFilter = null, onJumpCard = nul
     })
   }, [topics, reviewers])
 
-  // 聚焦队列: 四个阶段的条目(卡 + 未开始原始意见)
+  // 聚焦队列只包含主题级 comment；原始 Q/W 留在「原始意见」供查证。
   const focusGroups = useMemo(() => {
-    const entries = [
-      ...relevantCards.map((card) => ({ type: 'card', card })),
-      ...untracked.map((item) => ({ type: 'item', item })),
-    ]
     const groups = { todo: [], active: [], final: [], submitted: [] }
-    entries.forEach((e) => {
-      const stage = e.type === 'card' ? stageOf(e.card) : 'todo'
-      groups[stage].push(e)
-    })
-    STAGE_ORDER.forEach((k) => { groups[k] = sortEntries(groups[k]) })
+    visiblePlanEntries.forEach((entry) => { groups[entry.stage].push(entry) })
     return groups
-  }, [relevantCards, untracked, sortEntries])
+  }, [visiblePlanEntries])
 
   // 列表分组: 按主题折叠; 未归类放最后
   const listGroups = useMemo(() => {
@@ -836,14 +885,8 @@ export default function ReviewWorkspace({ initialFilter = null, onJumpCard = nul
     return visible.filter((g) => g.cards.length + g.items.length > 0 || topic !== 'all')
   }, [relevantCards, untracked, topics, topic])
 
-  // 抽屉内上一条/下一条: 当前视图的可见卡序列
-  const drawerSequence = useMemo(() => {
-    if (view === 'focus') {
-      return [...focusGroups.final, ...focusGroups.active, ...focusGroups.todo, ...focusGroups.submitted]
-        .filter((e) => e.type === 'card').map((e) => e.card)
-    }
-    return listGroups.flatMap((g) => g.cards)
-  }, [view, focusGroups, listGroups])
+  // 抽屉内上一条/下一条只遍历原始意见卡；回复卡编辑在「回复/聚焦」中直接打开编辑器。
+  const drawerSequence = useMemo(() => listGroups.flatMap((g) => g.cards), [listGroups])
   const drawerCard = drawerId != null ? cards.find((c) => c.card_id === drawerId) : null
   const drawerIdx = drawerCard ? drawerSequence.findIndex((c) => c.card_id === drawerCard.card_id) : -1
 
@@ -866,8 +909,7 @@ export default function ReviewWorkspace({ initialFilter = null, onJumpCard = nul
   const pickReviewer = (id) => { setReviewer(id); setTopic('all') }
   const pickCell = (topicId, reviewerId) => {
     setTopic(topicId); setReviewer(reviewerId); setTab('all'); setQuery('')
-    setExpanded(new Set([topicId]))
-    setView('list')
+    setView('plan')
   }
 
   /* ---------------- 写入 ---------------- */
@@ -1272,8 +1314,8 @@ export default function ReviewWorkspace({ initialFilter = null, onJumpCard = nul
               <button key={k} role="tab" aria-selected={view === k} title={hint}
                 className={`rv-viewtab ${view === k ? 'active' : ''}`} onClick={() => setView(k)}>
                 {label}
-                {k === 'focus' && (rawCounts.todo + rawCounts.active + rawCounts.final + untracked.length) > 0 && (
-                  <span className="rv-viewtab-badge">{rawCounts.todo + rawCounts.active + rawCounts.final + untracked.length}</span>
+                {k === 'focus' && visiblePlanEntries.some((e) => e.stage !== 'submitted') && (
+                  <span className="rv-viewtab-badge">{visiblePlanEntries.filter((e) => e.stage !== 'submitted').length}</span>
                 )}
               </button>
             ))}
@@ -1320,17 +1362,18 @@ export default function ReviewWorkspace({ initialFilter = null, onJumpCard = nul
 
         {/* ---- 四个视图 ---- */}
         {view === 'overview' && (
-          <OverviewView reviewers={reviewers} topics={topics} cards={scopedCards} items={items}
+          <OverviewView reviewers={reviewers} topics={topics} entries={visiblePlanEntries}
             reviewer={reviewer} onPickReviewer={pickReviewer} onPickCell={pickCell} />
         )}
         {view === 'plan' && (
           <ResponsePlan reviewers={reviewers} items={items} topics={topics} cards={cards}
+            suggestions={visiblePlanEntries.map((e) => e.sug)}
             onJump={jumpCard} onComposeNew={openComposerNew} onComposeEdit={openComposerEdit}
             onOpenThread={openCard} onMessageAction={planMessageAction} saving={savingIds.size > 0} />
         )}
         {view === 'focus' && (
-          <FocusView groups={focusGroups} topics={topics} items={items}
-            onOpen={openCard} onStart={startDiscussion} onJump={jumpCard} />
+          <FocusView groups={focusGroups} onJump={jumpCard}
+            onOpenEntry={(entry) => (entry.card ? openComposerEdit(entry.card) : openComposerNew(entry.sug))} />
         )}
         {view === 'list' && (
           <ListView groups={listGroups} topics={topics} items={items}

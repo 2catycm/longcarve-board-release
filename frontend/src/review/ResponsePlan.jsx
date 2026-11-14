@@ -119,9 +119,11 @@ function CommentCard({ sug, card, items, keyToCard, onJump, onComposeNew, onComp
 }
 
 export default function ResponsePlan({
-  reviewers, items, topics, cards, onJump, onComposeNew, onComposeEdit, onOpenThread, onMessageAction, saving,
+  reviewers, items, topics, cards, suggestions = null,
+  onJump, onComposeNew, onComposeEdit, onOpenThread, onMessageAction, saving,
 }) {
-  const suggested = useMemo(() => buildSuggestedPlan(reviewers, items, topics), [reviewers, items, topics])
+  const computedSuggestions = useMemo(() => buildSuggestedPlan(reviewers, items, topics), [reviewers, items, topics])
+  const suggested = suggestions || computedSuggestions
   const responseCards = useMemo(() => cards.filter((c) => c.review?.kind === 'response'), [cards])
   const byPlan = useMemo(() => {
     const m = new Map()
@@ -161,16 +163,18 @@ export default function ResponsePlan({
         </div>
       </div>
 
-      <section className="rv-plan-section">
-        <div className="rv-plan-section-head"><span className="rv-pill rv-blue">总回复</span> 先发一条所有审稿人可见的 General Response</div>
-        {general.map((sug) => (
-          <CommentCard key={sug.id} sug={sug} card={byPlan.get(sug.id)} items={items} keyToCard={keyToCard}
-            onJump={onJump} onComposeNew={onComposeNew} onComposeEdit={onComposeEdit}
-            onOpenThread={onOpenThread} onMessageAction={onMessageAction} saving={saving} />
-        ))}
-      </section>
+      {general.length > 0 && (
+        <section className="rv-plan-section">
+          <div className="rv-plan-section-head"><span className="rv-pill rv-blue">总回复</span> 先发一条所有审稿人可见的 General Response</div>
+          {general.map((sug) => (
+            <CommentCard key={sug.id} sug={sug} card={byPlan.get(sug.id)} items={items} keyToCard={keyToCard}
+              onJump={onJump} onComposeNew={onComposeNew} onComposeEdit={onComposeEdit}
+              onOpenThread={onOpenThread} onMessageAction={onMessageAction} saving={saving} />
+          ))}
+        </section>
+      )}
 
-      {reviewers.map((r) => {
+      {reviewers.filter((r) => suggested.some((s) => s.reviewer === r.id)).map((r) => {
         const ri = ratingInfo(r.rating)
         const ci = confidenceInfo(r.confidence)
         const subs = ['soundness', 'presentation', 'informativeness'].map((f) => subInfo(f, r[f])).filter(Boolean)

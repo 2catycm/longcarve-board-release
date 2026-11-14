@@ -482,6 +482,15 @@
 .rv-focus-label { font-size: 12px; font-weight: 600; }
 .rv-focus-count { margin-left: auto; font-size: 12px; font-weight: 650; color: var(--rv-stage, var(--rv-muted)); }
 .rv-focus-none { padding: 16px 18px; font-size: 11px; color: var(--rv-muted); }
+.rv-focus-scope {
+  border-left: 3px solid var(--rv-accent);
+  background: var(--rv-accent-soft);
+  color: var(--rv-muted);
+  border-radius: 6px;
+  padding: 10px 13px;
+  font-size: 11px;
+  line-height: 1.75;
+}
 
 /* ---- 摘要行 ---- */
 .rv-row {
