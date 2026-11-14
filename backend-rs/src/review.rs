@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use axum::{extract::{Path, State}, Json};
 use serde_json::{json, Value};
+use sha2::Digest;
 use crate::{handlers::{AppError, AppState}, model::{Card, now_iso}};
 
 const GROUP: &str = "03_review_annotations_1107";
@@ -188,4 +189,54 @@ pub async fn meta() -> Result<Json<Value>> {
         format!("review meta not found at {} (mount the review module by placing the JSON there or setting REVIEW_META_FILE)", path.display())))?;
     let value: Value = serde_json::from_str(&raw).map_err(|e| AppError::new(500, format!("invalid review meta JSON: {e}")))?;
     Ok(Json(value))
+}
+
+// 翻译缓存独立于 OpenReview 原始快照。key = 原文 SHA-256，原文变化会自动得到新 key。
+static TRANSLATE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+fn translations_path() -> std::path::PathBuf {
+    std::env::var("REVIEW_TRANSLATIONS_FILE").map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| crate::repo_root().join("project_history/reviews/iclr2027_review_translations.json"))
+}
+fn load_translations() -> Value {
+    std::fs::read_to_string(translations_path()).ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_else(|| json!({}))
+}
+fn save_translations(cache: &Value) -> Result<()> {
+    let path = translations_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| AppError::new(500, format!("create translation dir failed: {e}")))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let raw = serde_json::to_string_pretty(cache).map_err(|e| AppError::new(500, e.to_string()))?;
+    std::fs::write(&tmp, raw).map_err(|e| AppError::new(500, format!("write translation cache failed: {e}")))?;
+    std::fs::rename(&tmp, &path).map_err(|e| AppError::new(500, format!("commit translation cache failed: {e}")))?;
+    Ok(())
+}
+
+/// 用 Board 已配置的 AI(BOARD_AI_* / ANTHROPIC_*)翻译审稿原文。
+/// 默认只补 hash 未命中内容；force=true 才重译。AI 与缓存失败都返回明确错误，不伪造译文。
+pub async fn translate(Json(body): Json<Value>) -> Result<Json<Value>> {
+    let text = body["text"].as_str().unwrap_or("").trim().to_owned();
+    if text.is_empty() { return Err(err("text is required")); }
+    if text.chars().count() > 30_000 { return Err(err("text is too long for one translation")); }
+    let force = body["force"].as_bool().unwrap_or(false);
+    let hash = format!("{:x}", sha2::Sha256::digest(text.as_bytes()));
+    let _guard = TRANSLATE_LOCK.lock().await;
+    let mut cache = load_translations();
+    if !force {
+        if let Some(existing) = cache.get(&hash).filter(|v| v["zh"].as_str().is_some()) {
+            return Ok(Json(json!({"hash":hash,"zh":existing["zh"],"cached":true,"model":existing["model"]})));
+        }
+    }
+    let messages = vec![
+        json!({"role":"system","content":"你是 ICLR 论文审稿与 rebuttal 的中英翻译器。把英文完整、忠实地翻译为简体中文。保留 Markdown、LaTeX、编号、W/Q、数字、模型名、表格和引用，不总结、不解释、不添加评论，只输出译文。"}),
+        json!({"role":"user","content":text}),
+    ];
+    let model = std::env::var("BOARD_AI_MODEL").unwrap_or_else(|_| "board-configured".into());
+    let zh = crate::ai_fill::chat_once(messages).await.map_err(|e| AppError::new(503, format!("AI 翻译失败：{e}")))?;
+    if zh.trim().is_empty() { return Err(AppError::new(502, "AI 翻译返回空内容")); }
+    cache[hash.clone()] = json!({"zh":zh.trim(),"source_sha256":hash,"model":model,"updated":now_iso()});
+    save_translations(&cache)?;
+    Ok(Json(json!({"hash":hash,"zh":cache[&hash]["zh"],"cached":false,"model":model})))
 }

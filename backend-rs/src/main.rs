@@ -116,6 +116,7 @@ async fn main() {
         .route("/api/review/cards/{id}", axum::routing::patch(review::patch_card))
         .route("/api/review/import", post(review::import))
         .route("/api/review/meta", get(review::meta))
+        .route("/api/review/translate", post(review::translate))
         .route("/api/issues", get(handlers::list_issues).post(handlers::create_issue))
         .route(
             "/api/issues/{id}",

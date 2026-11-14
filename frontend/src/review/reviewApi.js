@@ -53,3 +53,6 @@ export const patchReviewComment = (id, body) =>
 // PATCH /api/review/cards/{id} —— 改卡片 review 组织字段 title/covers/order/scope/plan_id/kind(带 revision)
 export const patchReviewCard = (id, body) =>
   call('PATCH', `/api/review/cards/${encodeURIComponent(id)}`, body)
+// POST /api/review/translate —— Board AI 翻译；默认读 SHA-256 缓存，force:true 才重译
+export const translateReviewText = (text, force = false) =>
+  call('POST', '/api/review/translate', { text, force }, { timeout: 120000 })

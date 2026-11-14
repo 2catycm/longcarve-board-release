@@ -15,6 +15,7 @@ import {
 } from './reviewApi.js'
 import { ratingInfo, subInfo, confidenceInfo, COMMENT, shortRef, buildSuggestedPlan } from './reviewPolicy.js'
 import ResponsePlan from './ResponsePlan.jsx'
+import ReviewMirror from './ReviewMirror.jsx'
 import CommentComposer from './CommentComposer.jsx'
 import './review.css'
 
@@ -49,10 +50,11 @@ const STAGE = {
 }
 const STAGE_ORDER = ['todo', 'active', 'final', 'submitted']
 const VIEWS = [
+  ['mirror', '原文镜像', 'OpenReview 原始顺序与中心双语对照'],
   ['overview', '总览', '审稿人 × 主题级 comment 回复矩阵'],
   ['plan', '回复', '12 条主题级 comment 与 W/Q 覆盖映射'],
   ['focus', '聚焦', '只处理需要发布的 comment'],
-  ['list', '原始意见', '26 条 Q/W 证据与编号索引（非待办）'],
+  ['list', 'Q/W 索引', '原始意见证据与编号索引（非待办）'],
 ]
 const SKIN_KEY = 'board.reviewSkin'
 const VIEW_KEY = 'board.reviewView'
@@ -651,10 +653,10 @@ export default function ReviewWorkspace({ initialFilter = null, onJumpCard = nul
   const [skin, setSkin] = useState(() => localStorage.getItem(SKIN_KEY) || 'longcarve')
   useEffect(() => { try { localStorage.setItem(SKIN_KEY, skin) } catch { /* 隐私模式就算了 */ } }, [skin])
 
-  // 视图模式: 总览 / 回复 / 聚焦 / 议题列表。默认回复规划，直接对齐 8h 初步回复的主任务。
+  // 默认展示 OpenReview 原始镜像；整理/发布是围绕原文的另一套索引。
   const [view, setView] = useState(() => {
     const v = localStorage.getItem(VIEW_KEY)
-    return VIEWS.some(([k]) => k === v) ? v : 'plan'
+    return VIEWS.some(([k]) => k === v) ? v : 'mirror'
   })
   useEffect(() => { try { localStorage.setItem(VIEW_KEY, view) } catch { /* ignore */ } }, [view])
 
@@ -723,28 +725,27 @@ export default function ReviewWorkspace({ initialFilter = null, onJumpCard = nul
     return { label: d.label, goal: d.goal, days, when }
   }, [tlQuery.data])
 
-  // 深链 #/review?anchor=8WWr|critical_weaknesses|3 → 直接打开对应议题抽屉
+  // 深链 #/review?anchor=8WWr|critical_weaknesses|3 → 在原始镜像中定位对应 W/Q
   const applyDeepLink = useCallback((anchor, topicId) => {
     if (anchor) {
       const hit = cards.find((c) => c.review?.key === anchor)
-      if (hit) {
-        setReviewer(cardReviewer(hit) || 'all')
-        setView('list')
-        setDrawerId(hit.card_id)
-        const t = primaryTopic(anchor, topics)
-        if (t) setExpanded((s) => new Set(s).add(t.id))
-      } else {
-        setReviewer(anchor.split('|')[0] || 'all')
-        setQuery(anchor.toLowerCase())
-        setView('list')
-      }
+      setReviewer(anchor.split('|')[0] || 'all')
+      setView('mirror')
+      if (!hit) setQuery(anchor.toLowerCase())
+      setTimeout(() => {
+        const el = document.getElementById(`mirror-${anchor}`)
+        if (el) {
+          el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+          el.classList.add('rv-mirror-located')
+          setTimeout(() => el.classList.remove('rv-mirror-located'), 2400)
+        }
+      }, 350)
     }
     if (topicId) {
       setTopic(topicId)
-      setExpanded((s) => new Set(s).add(topicId))
-      setView('list')
+      setView('plan')
     }
-  }, [cards, topics])
+  }, [cards])
 
   // 挂载时吃一次 initialFilter(数据就绪后)
   useEffect(() => {
@@ -833,10 +834,33 @@ export default function ReviewWorkspace({ initialFilter = null, onJumpCard = nul
   const goalTotal = Math.max(planSuggestions.length, responseCards.length)
 
   // 12 条 comment 是所有主视图的唯一工作单元；card 为空表示尚未创建回复卡。
-  const planEntries = useMemo(() => planSuggestions.map((sug) => {
-    const card = responseCards.find((c) => c.review?.plan_id === sug.id) || null
-    return { sug, card, stage: card ? stageOf(card) : 'todo' }
-  }), [planSuggestions, responseCards])
+  const planEntries = useMemo(() => {
+    const entries = planSuggestions.map((sug) => {
+      const card = responseCards.find((c) => c.review?.plan_id === sug.id) || null
+      return { sug, card, stage: card ? stageOf(card) : 'todo' }
+    })
+    // 从原始镜像里就地写的自定义 Official Comment 也纳入同一工作流。
+    const known = new Set(planSuggestions.map((s) => s.id))
+    responseCards.filter((c) => !known.has(c.review?.plan_id)).forEach((card) => {
+      const review = card.review || {}
+      entries.push({
+        sug: {
+          id: review.plan_id || `custom-${card.card_id}`,
+          scope: review.scope || 'reviewer',
+          reviewer: cardReviewer(card),
+          title: review.title || '自定义 Official Comment',
+          topicIds: [],
+          weaknessKeys: [],
+          questionKeys: [],
+          covers: review.covers || [],
+          note: '从 OpenReview 镜像中就地创建的评论。',
+        },
+        card,
+        stage: stageOf(card),
+      })
+    })
+    return entries
+  }, [planSuggestions, responseCards])
   const visiblePlanEntries = useMemo(() => planEntries.filter((entry) => {
     const { sug } = entry
     if (reviewer !== 'all' && sug.reviewer !== reviewer) return false
@@ -903,7 +927,7 @@ export default function ReviewWorkspace({ initialFilter = null, onJumpCard = nul
   // 搜索时自动切到列表视图,让结果可见
   const onQuery = (v) => {
     setQuery(v.trim().toLowerCase())
-    if (v.trim() && view === 'overview') setView('list')
+    if (v.trim() && ['overview', 'mirror'].includes(view)) setView('list')
     if (v.trim()) setExpanded(new Set(listGroups.map((g) => g.id)))
   }
 
@@ -1221,6 +1245,42 @@ export default function ReviewWorkspace({ initialFilter = null, onJumpCard = nul
     else if (action === 'submitted') patchMessage(card, m, { submitted: !m.submitted })
   }, [copy, patchMessage])
 
+  /* ---------------- 原始镜像 → 整理索引 / 就地回应 ---------------- */
+
+  const locateInPlan = useCallback((key) => {
+    const entry = planEntries.find((e) => e.sug.covers.includes(key))
+    if (!entry) { notify('这条意见暂未归入主题 comment'); return }
+    setReviewer(entry.sug.reviewer)
+    setTopic(entry.sug.topicIds[0] || 'all')
+    setView('plan')
+    setTimeout(() => {
+      const el = document.querySelector(`[data-plan-id="${CSS.escape(entry.sug.id)}"]`)
+      if (el) {
+        el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+        el.classList.add('rv-mirror-located')
+        setTimeout(() => el.classList.remove('rv-mirror-located'), 2400)
+      }
+    }, 300)
+  }, [planEntries, notify])
+
+  const writeCommentFor = useCallback((r) => {
+    openComposerNew({
+      id: `${r.id}|custom-${crypto.randomUUID().slice(0, 8)}`,
+      scope: 'reviewer', reviewer: r.id,
+      title: `Response to Reviewer ${r.id}`,
+      covers: [], weaknessKeys: [], questionKeys: [],
+      note: '从 OpenReview 原始镜像就地创建；可在正文中 @ 相关 W/Q 编号。',
+    })
+  }, [openComposerNew])
+  const replyToItem = useCallback((card) => {
+    if (card) openEditor({ card })
+    else notify('请先为这条原始意见建立讨论卡')
+  }, [openEditor, notify])
+  const pasteReviewerFollowup = useCallback((card) => {
+    if (card) openEditor({ card, role: 'reviewer' })
+    else notify('未找到这位审稿人的原始卡片')
+  }, [openEditor, notify])
+
   /* ---------------- 渲染 ---------------- */
 
   // meta 没挂载: 友好空态,不崩
@@ -1370,7 +1430,12 @@ export default function ReviewWorkspace({ initialFilter = null, onJumpCard = nul
           </div>
         )}
 
-        {/* ---- 四个视图 ---- */}
+        {/* ---- 原始镜像 + 整理/发布索引 ---- */}
+        {view === 'mirror' && (
+          <ReviewMirror reviewers={reviewers} items={items} cards={cards} reviewer={reviewer}
+            onLocate={locateInPlan} onWriteComment={writeCommentFor}
+            onReplyItem={replyToItem} onPasteReviewer={pasteReviewerFollowup} onJump={jumpCard} />
+        )}
         {view === 'overview' && (
           <OverviewView reviewers={reviewers} topics={topics} entries={visiblePlanEntries}
             reviewer={reviewer} onPickReviewer={pickReviewer} onPickCell={pickCell} />

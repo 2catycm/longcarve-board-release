@@ -58,7 +58,7 @@ function CommentCard({ sug, card, items, keyToCard, onJump, onComposeNew, onComp
   const msg = materialized ? primaryMsg(card) : null
   const annCard = keyToCard.get(sug.covers[0])
   return (
-    <section className={`rv-comment-card ${materialized ? 'rv-comment-live' : ''} ${STAGE_CLS[stage]}`}>
+    <section className={`rv-comment-card ${materialized ? 'rv-comment-live' : ''} ${STAGE_CLS[stage]}`} data-plan-id={sug.id}>
       <div className="rv-comment-head">
         <span className={`rv-pill rv-stage ${STAGE_CLS[stage]}`}>{materialized ? STAGE_LABEL[stage] : '建议'}</span>
         <span className="rv-comment-refs" aria-label="本条评论覆盖的审稿问题编号">
