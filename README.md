@@ -72,6 +72,9 @@ external_terms: [某个模型名]
 | `FRONTEND_PORT` | 前端端口 | `5188` |
 | `BOARD_HOST` | 监听地址 | `0.0.0.0` |
 | `BOARD_REPO_ROOT` | 仓库根(找 `output/`、`AGENTS.md` 用的上游路径) | 后端所在的父仓根 |
+| `REVIEW_META_FILE` | 审稿原文快照 JSON(挂载 review 模块) | `<repo_root>/project_history/reviews/iclr2027_review_meta.json` |
+| `REVIEW_TRANSLATIONS_FILE` | AI 翻译 SHA-256 缓存 | 同目录 `iclr2027_review_translations.json`(gitignore) |
+| `BOARD_AI_BASE_URL` / `BOARD_AI_KEY` / `BOARD_AI_MODEL` | 卡片 AI 补全与审稿翻译共用网关 | 缺省复用 `ANTHROPIC_BASE_URL` / `ANTHROPIC_API_KEY` |
 
 ## 接进一个论文项目
 
@@ -94,6 +97,7 @@ export REVISION_CARDS_DIR="$PWD/revision_plan/cards"
 | 模块 | 说明 |
 | --- | --- |
 | 时间线(`/api/timelines`) | 一场投稿的关键日期ddl 持久化到磁盘,看板自动置顶最近截止 |
+| 审稿(`/api/review`) | OpenReview 原始镜像(中心双语)、W/Q 索引、主题级回复卡、AI 翻译缓存；讨论与回复仍存卡片 `review_messages` |
 | 聚焦台(`/api/focus`) | 番茄钟 + agent 派工: agent 写"这 25 分钟做什么",人点表、结束时留一句 |
 | AI 辅助(`/api/issues/{id}/ai/...`) | 一句话草稿 → 结构化卡片建议;后台 agent 自动做完并回链 commit |
 | 编号派生(`/api/labels`) | 手稿 `label -> 编号`,提醒把手写的 "Tab. 6" 换成 `\ref{...}` |

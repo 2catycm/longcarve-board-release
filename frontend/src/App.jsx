@@ -1760,6 +1760,17 @@ const API_DOCS = [
     ],
   },
   {
+    title: '审稿 · 原始与回复',
+    items: [
+      { m: 'GET', p: '/api/review/workspace', d: '所有审稿讨论卡: card_id / revision / review / review_messages。写回复前必须先取这里的 revision。' },
+      { m: 'GET', p: '/api/review/meta', d: '审稿原文快照与主题索引；未挂载时 404，可用 REVIEW_META_FILE 指定' },
+      { m: 'POST', p: '/api/review/comments', d: '追加回复到已有审稿卡；省略 card_id 则新建卡片。message.id 建议自带 UUID，重试幂等', body: { card_id: 491, revision: '<workspace 里的 revision>', message: { id: '<client-uuid>', role: 'ai', text: '回应草稿…', state: 'draft', submitted: false } } },
+      { m: 'PATCH', p: '/api/review/comments/{id}', d: '编辑消息正文/定稿/粘贴状态与 title/readers/signatures；必须带 card_id + revision，过期返回 409', body: { card_id: 491, revision: '<latest>', patch: { state: 'final', text: '…' } } },
+      { m: 'PATCH', p: '/api/review/cards/{id}', d: '改回复卡组织字段 title/covers/order/scope/plan_id/kind；原始批注字段不可改', body: { revision: '<latest>', patch: { title: 'Response to 8WWr', covers: ['8WWr|critical_weaknesses|1'] } } },
+      { m: 'POST', p: '/api/review/translate', d: 'Board AI 翻译，原文 SHA-256 缓存；默认不重译，force=true 才覆盖', body: { text: 'English review text', force: false } },
+    ],
+  },
+  {
     title: 'AI',
     items: [
       { m: 'POST', p: '/api/issues/{id}/ai/enrich', d: 'AI 补全建议(只返回建议,不写文件)', body: { scope: 'all', hint: '' } },

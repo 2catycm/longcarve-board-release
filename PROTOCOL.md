@@ -158,6 +158,33 @@ ollama 不可用时自动降级为 BM25,响应 `mode` 字段说明实际用了�
 向量按 chunk 文本 sha256 缓存在 `<cards_dir>/../.board_index/`(不进 git)。
 代码在 `backend-rs/src/search.rs`。
 
+### 审稿子模块 `/api/review`(审稿原文、讨论线程与回复卡)
+
+审稿不是另一套数据库:讨论仍然写在 `revision_plan/cards/03_review_annotations_1107/*.md`。
+`review` 是原始审稿意见及锚点,`review_messages` 是评论/回复数组。回复卡额外使用
+`review.kind: response`、`covers: [原始 W/Q key]`、`plan_id`，与原始批注卡分开。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/review/workspace` | 所有审稿卡：`card_id/path/revision/review/messages`。**写之前必须取 revision** |
+| GET | `/api/review/meta` | 审稿原文快照（Summary/Strengths/W/Q/评分/主题）；未挂载返回 404 |
+| POST | `/api/review/comments` | 追加消息；省略 `card_id` 时新建卡片（需 `review.key`） |
+| PATCH | `/api/review/comments/{message_id}` | 改 `text/state/submitted/title/readers/signatures`；必须带 `card_id` + `revision` |
+| PATCH | `/api/review/cards/{card_id}` | 改回复卡 `title/covers/order/scope/plan_id/kind`；必须带 `revision` |
+| POST | `/api/review/translate` | Board AI 翻译 `{text,force?}`；SHA-256 缓存，默认不重译 |
+
+消息字段：`id`（客户端 UUID，重试幂等）、`parent_id`（必须属于同一张卡）、`role`
+（`ai` / `author` / `reviewer`）、`text`、`state`（`draft` / `final`）、`submitted`。
+约束：
+
+- **AI 永远不能把消息写成 `submitted: true`**；只有作者定稿消息可以标记已贴 OpenReview。
+- `state=final` 是本地定稿，`submitted=true` 是作者确认已贴出，两者独立。
+- 追加评论按“读最新卡片 → 带 revision → 串行写”执行；409 表示别人刚改过，重新 GET 后再写。
+- 用同一个 `message.id` 重试不会重复插入；不要在 409/超时后换新 id 盲目重发。
+- 审稿评论不是任务卡，不需要 `status/verdict/commit`；但修改回复卡正文后仍应随所属论文仓提交。
+- **anchor 必须唯一映射一张卡**。若 `review.key` 重复（历史批注可能同一 W/Q 既有“待定”又有“解释”卡），
+  agent 必须用 `review list` 查清 `card_id` 后显式指定，不得按 anchor 猜；重复卡应在 Board 中人工合并归档。
+
 ### AI 辅助(需要自带模型网关配置,没有就不启用,不影响其它端点)
 
 | 方法 | 路径 | 说明 |
@@ -213,6 +240,50 @@ curl -sX PATCH $BOARD/api/issues/<ID> -H 'Content-Type: application/json' \
 curl -sX POST $BOARD/api/issues -H 'Content-Type: application/json' \
   -d '{"title":"...","mode":"text_simple","priority":"P1","group":"90_inbox","source":"agent:自查发现","body":"..."}'
 ```
+
+### 4.1 用 review API 回复审稿人（agent 标准流程）
+
+```bash
+BOARD=http://127.0.0.1:8787
+
+# 1) 先拿最新 revision 与卡片 ID（每次写之前都要重新取）
+curl -s "$BOARD/api/review/workspace" > /tmp/review.json
+#    过滤某位审稿人 / 某条原始意见：
+#    jq 里看 review.key == "8WWr|critical_weaknesses|1"
+#    review.kind == "response" 是主题级回复卡；其余是原始问题卡
+
+# 2) 追加一条 AI 草稿（id 自带 UUID，网络重试保持同一个 id）
+curl -sX POST $BOARD/api/review/comments -H 'Content-Type: application/json' -d '{
+  "card_id": 492,
+  "revision": "<从 workspace 取到的 revision>",
+  "message": {
+    "id": "11111111-1111-4111-8111-111111111111",
+    "role": "ai",
+    "text": "**W1:** ...\n**Q2:** ...",
+    "state": "draft",
+    "submitted": false
+  }
+}'
+
+# 3) 在已有消息下继续回复：加 parent_id（同一张卡内）
+# 4) 作者确认后改定稿：PATCH /api/review/comments/<message_id>
+#    {"card_id":492,"revision":"<最新>","patch":{"state":"final"}}
+# 5) 真正贴到 OpenReview 后才标记：
+#    {"card_id":492,"revision":"<最新>","patch":{"submitted":true}}  # role 必须是 author
+
+# 主题级回复卡：新建时 review 里带 kind/covers/plan_id
+curl -sX POST $BOARD/api/review/comments -H 'Content-Type: application/json' -d '{
+  "review": {"kind":"response","key":"8WWr|response|T2","reviewer":"8WWr",
+             "title":"Response to 8WWr — Empirical Evaluation (W1, Q2)",
+             "covers":["8WWr|critical_weaknesses|1","8WWr|questions_for_authors|2"],
+             "plan_id":"8WWr|T2","author":"ai"},
+  "message": {"id":"22222222-2222-4222-8222-222222222222","role":"ai",
+              "text":"...", "state":"draft", "submitted":false}
+}'
+```
+
+Agent 可用 `.claude/skills/revision-board-cards/board_card.py review ...` 走同一 API；
+没有脚本时按上表裸调。**不要直接改 `review_messages` 数组绕过 revision 校验。**
 
 ## 5. 规则
 
