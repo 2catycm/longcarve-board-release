@@ -15,6 +15,7 @@ mod doctor;
 mod focus;
 mod handlers;
 mod model;
+mod review;
 mod store;
 mod timelines;
 mod yamlutil;
@@ -109,6 +110,11 @@ async fn main() {
     });
 
     let app = Router::new()
+        .route("/api/review/workspace", get(review::workspace))
+        .route("/api/review/comments", post(review::comment))
+        .route("/api/review/comments/{id}", axum::routing::patch(review::patch))
+        .route("/api/review/import", post(review::import))
+        .route("/api/review/meta", get(review::meta))
         .route("/api/issues", get(handlers::list_issues).post(handlers::create_issue))
         .route(
             "/api/issues/{id}",

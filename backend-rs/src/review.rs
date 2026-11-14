@@ -1,0 +1,167 @@
+use std::sync::Arc;
+use axum::{extract::{Path, State}, Json};
+use serde_json::{json, Value};
+use crate::{handlers::{AppError, AppState}, model::{Card, now_iso}};
+
+const GROUP: &str = "03_review_annotations_1107";
+type Result<T> = std::result::Result<T, AppError>;
+fn err(message: &str) -> AppError { AppError::new(422, message) }
+fn field(card: &Card, key: &str) -> Value {
+    card.meta.get(key).and_then(|v| serde_json::to_value(v).ok()).unwrap_or(Value::Null)
+}
+fn revision(card: &Card) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    crate::model::dump_card(card).hash(&mut hash);
+    format!("{:x}", hash.finish())
+}
+fn view(card: &Card, state: &AppState) -> Value {
+    json!({"card_id":card.id,"path":card.path.strip_prefix(&state.store.cards_dir).unwrap_or(&card.path).to_string_lossy(),
+        "revision":revision(card),"review":field(card,"review"),"messages":field(card,"review_messages").as_array().cloned().unwrap_or_default()})
+}
+fn set(card: &mut Card, key: &str, value: &Value) -> Result<()> {
+    card.meta.insert(key.into(), serde_yaml::to_value(value).map_err(|e| err(&e.to_string()))?);
+    Ok(())
+}
+fn persist(card: &mut Card, messages: Value) -> Result<()> {
+    set(card,"review_messages", &messages)?;
+    card.meta.insert("updated".into(),now_iso().into());
+    let prefix = card.body.split("<!-- review-messages -->").next().unwrap_or("").trim_end();
+    let mut rendered = format!("{prefix}\n\n<!-- review-messages -->\n## Review 对话（由 review_messages 派生）\n");
+    for message in messages.as_array().into_iter().flatten() {
+        rendered.push_str(&format!("\n### {} · {} · {}{}\n\n{}\n",
+            message["role"].as_str().unwrap_or("author"),message["time"].as_str().unwrap_or(""),
+            message["state"].as_str().unwrap_or("draft"),
+            if message["submitted"]==true {" · 已贴到 OpenReview"} else {""},
+            message["text"].as_str().unwrap_or("")));
+    }
+    card.body = rendered;
+    Ok(())
+}
+fn normalize(mut message: Value) -> Result<Value> {
+    if !message.is_object() { return Err(err("message must be an object")); }
+    let text = message["text"].as_str().unwrap_or("").trim().to_owned();
+    if text.is_empty() { return Err(err("comment text is required")); }
+    let role = message["role"].as_str().unwrap_or("author").to_owned();
+    if !["author","reviewer","ai"].contains(&role.as_str()) { return Err(err("invalid role")); }
+    let status = message["state"].as_str().unwrap_or("draft").to_owned();
+    if !["draft","final"].contains(&status.as_str()) { return Err(err("invalid state")); }
+    if message["submitted"].as_bool().unwrap_or(false) && (role != "author" || status != "final") {
+        return Err(err("only a final author reply can be marked as posted to OpenReview"));
+    }
+    message["text"] = text.into(); message["role"] = role.into(); message["state"] = status.into();
+    if message["submitted"].is_null() { message["submitted"] = false.into(); }
+    if message["id"].is_null() { message["id"] = uuid::Uuid::new_v4().to_string().into(); }
+    if message["time"].is_null() { message["time"] = now_iso().into(); }
+    Ok(message)
+}
+fn append(card: &mut Card, message: Value) -> Result<()> {
+    if field(card,"review").is_null() { return Err(err("not a review discussion card")); }
+    let mut messages = field(card,"review_messages").as_array().cloned().unwrap_or_default();
+    if let Some(id) = message["id"].as_str() {
+        if let Some(old) = messages.iter().find(|m| m["id"] == id) {
+            if ["text","role","parent_id","state","submitted","source","filename","draft_ref"].iter().all(|key| old[*key] == message[*key]) { return Ok(()); }
+            return Err(AppError::new(409,"message id already exists"));
+        }
+    }
+    if let Some(parent) = message["parent_id"].as_str().filter(|s| !s.is_empty()) {
+        if !messages.iter().any(|m| m["id"] == parent) { return Err(err("reply parent must belong to the same card")); }
+    }
+    messages.push(message);
+    persist(card, messages.into())
+}
+pub async fn workspace(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let snap = state.store.snapshot();
+    let mut cards: Vec<_> = snap.cards.values().filter(|c| !field(c,"review").is_null()).map(|c| view(c,&state)).collect();
+    cards.sort_by_key(|c| c["card_id"].as_i64());
+    Json(json!({"cards":cards,"storage":"card_files"}))
+}
+pub async fn comment(State(state): State<Arc<AppState>>, Json(body): Json<Value>) -> Result<Json<Value>> {
+    let message = normalize(body["message"].clone())?;
+    let card = if let Some(id) = body["card_id"].as_i64() {
+        state.store.update_review(id, |c| append(c,message))?
+    } else {
+        let mut review = body["review"].clone();
+        if !review.is_object() || review["key"].as_str().unwrap_or("").is_empty() { return Err(err("review.key is required")); }
+        if message["parent_id"].as_str().filter(|s| !s.is_empty()).is_some() { return Err(err("new discussion cannot have an external parent")); }
+        if review["id"].is_null() { review["id"] = uuid::Uuid::new_v4().to_string().into(); }
+        let title = format!("Review 讨论 · {}",review["key"].as_str().unwrap_or("GLOBAL"));
+        let meta = json!({"title":title,"status":"doing","priority":"P1","origin":"human_l2","source":"Review 工作台","review":review,"review_messages":[message]});
+        state.store.create_card(serde_yaml::to_value(meta).unwrap().as_mapping().unwrap().clone(),
+            "本卡是 Review 讨论的唯一存储。review 为原批注，review_messages 为对话；页面与 AI 通过 /api/review 读写同一文件。",Some(GROUP))
+            .map_err(|e| AppError::new(500,e.to_string()))?
+    };
+    let card = state.store.update_review(card.id, |c| persist(c,field(c,"review_messages")))?;
+    Ok(Json(view(&card,&state)))
+}
+pub async fn patch(State(state): State<Arc<AppState>>, Path(id): Path<String>, Json(body): Json<Value>) -> Result<Json<Value>> {
+    let cid = body["card_id"].as_i64().ok_or_else(||err("card_id required"))?;
+    let expected = body["revision"].as_str().ok_or_else(||err("revision required"))?.to_owned();
+    let card = state.store.update_review(cid, |card| {
+        if revision(card) != expected { return Err(AppError::new(409,"card changed; reload before editing")); }
+        let mut messages = field(card,"review_messages").as_array().cloned().unwrap_or_default();
+        let message = messages.iter_mut().find(|m| m["id"] == id).ok_or_else(||AppError::new(404,"comment not found"))?;
+        let patch = body["patch"].as_object().ok_or_else(||err("patch required"))?;
+        for (key,value) in patch {
+            if !["text","state","submitted"].contains(&key.as_str()) { return Err(err("only text, state and submitted can be edited")); }
+            message[key] = value.clone();
+        }
+        *message = normalize(message.clone())?;
+        message["updated"] = now_iso().into();
+        persist(card,messages.into())
+    })?;
+    Ok(Json(view(&card,&state)))
+}
+pub async fn import(State(state): State<Arc<AppState>>, Json(doc): Json<Value>) -> Result<Json<Value>> {
+    let items = doc["items"].as_array().ok_or_else(||err("items required"))?;
+    let mut imported = 0;
+    for item in items {
+        let id = item["card_id"].as_i64().ok_or_else(||err("legacy annotation missing card_id; resolve before migration"))?;
+        state.store.update_review(id, |card| {
+            if !field(card,"review").is_null() { return Ok(()); }
+            set(card,"review",item)?;
+            let mut messages = Vec::new();
+            if let Some(text) = item["draft"].as_str().filter(|s| !s.is_empty()) {
+                messages.push(normalize(json!({"id":format!("legacy-draft-{}",id),"text":text,"role":if item["author"]=="ai" {"ai"} else {"author"},"time":item["time"],"source":"legacy_draft"}))?);
+            }
+            if let Some(replies) = item["replies"].as_array() {
+                for (i,reply) in replies.iter().enumerate() {
+                    let text = reply["text"].as_str().or(reply.as_str()).unwrap_or("");
+                    if !text.trim().is_empty() { messages.push(normalize(json!({"id":format!("legacy-reply-{id}-{i}"),"role":if reply["author"]=="ai" {"ai"} else {"author"},"text":text,"time":reply["time"],"legacy":reply}))?); }
+                }
+            }
+            card.body = card.body.lines().filter(|line| !line.starts_with("> 本卡由审稿工作台自动生成。") && !line.starts_with("> 批注 id ")).collect::<Vec<_>>().join("\n");
+            card.body = format!("本卡 frontmatter 的 review / review_messages 是唯一可写事实源；下方保留迁移前批注。原 JSON 仅作历史快照。\n\n{}",card.body.trim());
+            persist(card,messages.into())?;
+            imported += 1;
+            Ok(())
+        })?;
+    }
+    for node in doc["threads"].as_array().into_iter().flatten() {
+        let snap = state.store.snapshot();
+        let target = snap.cards.values().filter(|c| field(c,"review")["key"] == node["key"]).min_by_key(|c| c.id).map(|c| c.id);
+        let role = if node["role"]=="ai_draft" {"ai"} else {node["role"].as_str().unwrap_or("author")};
+        let mut message = node.clone(); message["role"]=role.into();
+        message["state"] = if node["adopted"]==true {"final"} else {"draft"}.into();
+        let message = normalize(message)?;
+        if let Some(id) = target { state.store.update_review(id, |c| {
+            let mut messages = field(c,"review_messages").as_array().cloned().unwrap_or_default();
+            if !messages.iter().any(|m| m["id"]==message["id"]) { messages.push(message); persist(c,messages.into())?; }
+            Ok(())
+        })?; } else { return Err(err("unmatched legacy thread anchor; migration incomplete")); }
+    }
+    Ok(Json(json!({"ok":true,"imported":imported})))
+}
+
+/// 论文侧审稿原文与元数据(审稿人/评分/双语原文/主题)。
+/// 挂载点可配置:默认读宿主仓 project_history/reviews/iclr2027_review_meta.json,
+/// 其它项目用 REVIEW_META_FILE 指向自己的 meta JSON 即可挂载审稿模块。
+/// 与 /api/labels 同一范式:每次请求重读文件,磁盘改动即时可见。
+pub async fn meta() -> Result<Json<Value>> {
+    let path = std::env::var("REVIEW_META_FILE").map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| crate::repo_root().join("project_history/reviews/iclr2027_review_meta.json"));
+    let raw = std::fs::read_to_string(&path).map_err(|_| AppError::new(404,
+        format!("review meta not found at {} (mount the review module by placing the JSON there or setting REVIEW_META_FILE)", path.display())))?;
+    let value: Value = serde_json::from_str(&raw).map_err(|e| AppError::new(500, format!("invalid review meta JSON: {e}")))?;
+    Ok(Json(value))
+}

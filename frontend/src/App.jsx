@@ -9,6 +9,7 @@ import { queryClient, ISSUES, TIMELINES, BOARD, statsKey, patchLocalIssue } from
 import { outbox, flushOutbox, setOnFail, withPendingOverlay } from './outbox.js'
 import { makeZip } from './zip.js'
 import { readUser, writeUser, clearUser, normalizeUser, GUEST, USER_MAX } from './user.js'
+import ReviewWorkspace from './review/ReviewWorkspace.jsx'
 // skill 包原文(?raw = 打包时把文件内容内联进来)。「文档」页给人看、给 agent 下载,
 // 内容始终跟仓库里那两份真实文件一致,不另抄一份免得两边漂移。
 import SKILL_MD from '../../../.claude/skills/revision-board-cards/SKILL.md?raw'
@@ -27,6 +28,7 @@ const NAV_VIEWS = [
   ['board', '看板', 'Board'],
   ['today', '今日', 'Today'],
   ['pomodoro', '番茄钟', 'Pomodoro'],
+  ['review', '审稿', 'Review'],
   ['docs', '文档', 'Docs'],
 ]
 
@@ -1958,7 +1960,20 @@ function DocsView({ notify }) {
 }
 
 export default function App() {
-  const [view, setView] = useState('board')
+  // 最小 hash 深链: 挂载时 #/review 直落审稿工作台;之后 hashchange 同步(锚点/query 参数由模块解析)
+  const [view, setView] = useState(() => (location.hash.startsWith('#/review') ? 'review' : 'board'))
+  useEffect(() => {
+    const onHash = () => { if (location.hash.startsWith('#/review')) setView('review') }
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [])
+  // #/review?anchor=8WWr|critical_weaknesses|3 —— | 在 hash 里可能被编码,先 decode 再解析
+  const reviewFilter = useMemo(() => {
+    if (view !== 'review') return null
+    const raw = decodeURIComponent(location.hash.split('?')[1] || '')
+    const p = new URLSearchParams(raw)
+    return { anchor: p.get('anchor') || '', topic: p.get('topic') || '' }
+  }, [view])
   // 身份: 从 cookie 里读,没读过就是游客。现在只用于显示,见 LoginModal 的说明
   const [user, setUser] = useState(() => readUser())
   const [loginOpen, setLoginOpen] = useState(false)
@@ -2428,6 +2443,8 @@ export default function App() {
             </button>
           ))}
         </nav>
+        {/* 审稿视图自带目标横幅与进度,隐藏看板专属状态控件,让 rebuttal 目标占据首屏 */}
+        {view !== 'review' && (<>
         <button
           className={`dev-toggle ${showDev ? 'on' : ''}`}
           title={NEED_HINT.dev}
@@ -2475,6 +2492,7 @@ export default function App() {
             </span>
           </div>
         )}
+        </>)}
         <UserChip user={user} onPick={() => setLoginOpen(true)} />
         {view === 'board' && (
           <Fold id="filters" className="fold-filters" title="筛选" en="Filters" summary={filterSummary}>
@@ -2530,7 +2548,8 @@ export default function App() {
         </div>
       )}
 
-      <TimelineStrip timeline={timeline} />
+      {/* 审稿视图的目标横幅已含截止日期与阶段目标,不再重复渲染全局时间线面板 */}
+      {view !== 'review' && <TimelineStrip timeline={timeline} />}
 
       <FocusPanel onOpen={setOpenId} notify={notify} refresh={refresh} byId={byId} onReject={setRejectId} pomoEpoch={pomoEpoch} hidden={view !== 'pomodoro'} onToggleDone={toggle} pickFrom={scoped} />
 
@@ -2539,6 +2558,8 @@ export default function App() {
       )}
 
       {view === 'docs' && <DocsView notify={notify} />}
+
+      {view === 'review' && <ReviewWorkspace initialFilter={reviewFilter} />}
 
       {view === 'board' && (
         <>

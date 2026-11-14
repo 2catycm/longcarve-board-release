@@ -251,6 +251,19 @@ impl Store {
         self.write_card_inner(card)
     }
 
+    pub fn update_review<F>(&self, id: i64, update: F) -> Result<Card, crate::handlers::AppError>
+    where F: FnOnce(&mut Card) -> Result<(), crate::handlers::AppError> {
+        let _guard = self.write_lock.lock().unwrap();
+        let snapshot = self.snapshot();
+        let current = snapshot.cards.get(&id)
+            .ok_or_else(|| crate::handlers::AppError::new(404, "card not found"))?;
+        let mut card = crate::model::parse_card(&current.path)
+            .ok_or_else(|| crate::handlers::AppError::new(409, "card changed or invalid; reload"))?;
+        update(&mut card)?;
+        self.write_card_inner(&card).map_err(|e| crate::handlers::AppError::new(500, e.to_string()))?;
+        Ok(card)
+    }
+
     /// 内部版本: 调用方已经持有 write_lock 时用这个(避免不可重入的 Mutex 自锁)。
     fn write_card_inner(&self, card: &Card) -> std::io::Result<()> {
         let text = dump_card(card);
