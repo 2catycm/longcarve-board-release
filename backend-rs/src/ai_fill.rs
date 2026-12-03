@@ -283,19 +283,72 @@ pub fn which_bin(bin: &str) -> Option<String> {
     None
 }
 
-/// 给前端/Agent 状态用的脱敏视图。
-pub fn agent_status() -> Json {
-    let (_, _, _, configured, _, _) = shared_values();
-    let default = configured_agent();
+/// Ask Magpie which agents it has detected.  Magpie is the source of truth
+/// for agent presence; Board must not infer the list from PATH alone.
+async fn magpie_agent_status(base: &str, token: &str) -> Option<Vec<(String, bool)>> {
+    let base = base.trim().trim_end_matches('/');
+    let base = base.strip_suffix("/v1").unwrap_or(base);
+    let base = if base.is_empty() { "http://127.0.0.1:3425" } else { base };
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": { "name": "get_config", "arguments": {} },
+    });
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .ok()?;
+    let mut request = client
+        .post(format!("{base}/mcp/magpie/settings"))
+        .header("Accept", "application/json, text/event-stream")
+        .json(&body);
+    if !token.is_empty() {
+        request = request.bearer_auth(token);
+    }
+    let payload: Json = request.send().await.ok()?.json().await.ok()?;
+    let text = payload.pointer("/result/content/0/text")?.as_str()?;
+    let data: Json = serde_json::from_str(text).ok()?;
+    let mut agents = Vec::new();
+    for item in data.get("agents")?.as_array()? {
+        let id = item.get("id")?.as_str()?;
+        agents.push((id.to_string(), item.get("connected").and_then(Json::as_bool).unwrap_or(false)));
+    }
+    Some(agents)
+}
+
+/// 给前端/Agent 状态用的脱敏视图。Magpie 可达时以它的 agent 列表为准；
+/// 不可达时才退回本机路径探测，保证独立运行时仍有降级路径。
+pub async fn agent_status() -> Json {
+    let (_, _, _, configured, magpie_url, magpie_token) = shared_values();
+    let magpie = magpie_agent_status(&magpie_url, &magpie_token).await;
+    let magpie_reachable = magpie.is_some();
+    let connected: std::collections::HashMap<String, bool> = magpie
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let mut default = configured_agent();
+    if magpie_reachable
+        && connected.get(&default).copied() == Some(false)
+    {
+        for candidate in ["claude", "codex"] {
+            if connected.get(candidate).copied() == Some(true) && which_bin(candidate).is_some() {
+                default = candidate.to_string();
+                break;
+            }
+        }
+    }
     let mut agents = serde_json::Map::new();
     for name in ["claude", "codex"] {
-        let bin = name;
+        let path = which_bin(name);
         agents.insert(
             name.to_string(),
             json!({
-                "bin": bin,
-                "available": which_bin(bin).is_some(),
-                "path": which_bin(bin),
+                "bin": name,
+                "available": path.is_some(),
+                "path": path,
+                "connected": connected.get(name).copied(),
+                "source": if magpie_reachable { "magpie" } else { "local" },
             }),
         );
     }
@@ -303,6 +356,10 @@ pub fn agent_status() -> Json {
         "default": default,
         "configured": configured,
         "agents": agents,
+        "magpie": {
+            "reachable": magpie_reachable,
+            "base_url": magpie_url,
+        },
     })
 }
 

@@ -1659,7 +1659,7 @@ pub async fn get_ai_config() -> R<AxJson<Json>> {
         "legacy_config_path": ai_fill::config_file_path().display().to_string(),
         "provider": { "base_url": cfg.base, "model": cfg.model, "source": if shared_exists { "shared" } else { "legacy" } },
         "magpie": { "base_url": magpie_url, "token_set": ai_fill::shared_magpie_token_set() },
-        "agent": ai_fill::agent_status(),
+        "agent": ai_fill::agent_status().await,
     })))
 }
 
