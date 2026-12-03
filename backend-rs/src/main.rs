@@ -13,6 +13,7 @@ mod api;
 mod auth;
 mod board;
 mod core;
+mod decisions;
 mod doctor;
 mod focus;
 mod handlers;
@@ -221,6 +222,8 @@ async fn main() {
         )
         .route("/api/ai-config/discover", post(handlers::discover_magpie))
         .route("/api/related", get(handlers::related))
+        .route("/api/decisions", get(decisions::list))
+        .route("/api/decisions/{id}", axum::routing::patch(decisions::patch))
         .route("/api/conflicts/resolve", post(handlers::resolve_conflict))
         // 论文预览保持 88 已验证的只读白名单实现。
         .route("/api/plugins", get(plugins::list))

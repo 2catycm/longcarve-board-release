@@ -13,6 +13,7 @@ import { makeZip } from './zip.js'
 import { readUser, writeUser, clearUser, normalizeUser, GUEST, USER_MAX } from './user.js'
 import ReviewWorkspace from './review/ReviewWorkspace.jsx'
 import PapersWorkspace from './papers/PapersWorkspace.jsx'
+import DecisionsWorkspace from './decisions/DecisionsWorkspace.jsx'
 import SearchView from './search/SearchView.jsx'
 import PluginStore from './plugins/PluginStore.jsx'
 // skill 包原文(?raw = 打包时把文件内容内联进来)。「文档」页给人看、给 agent 下载,
@@ -33,6 +34,7 @@ const NAV_VIEWS = [
   ['board', '看板', 'Board'],
   ['today', '今日', 'Today'],
   ['knowledge', '共识文档', 'Consensus'],
+  ['decisions', '决策', 'Decisions'],
   ['pomodoro', '番茄钟', 'Pomodoro'],
   ['search', '检索', 'Search'],
   ['papers', '论文', 'Papers'],
@@ -3100,6 +3102,7 @@ export default function App() {
       {view === 'search' && <SearchView onOpen={setOpenId} />}
 
       {view === 'docs' && <DocsView notify={notify} />}
+      {view === 'decisions' && <DecisionsWorkspace />}
 
       {view === 'papers' && <PapersWorkspace />}
       {view === 'plugins' && <PluginStore />}
