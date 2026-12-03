@@ -11,7 +11,7 @@ while [ "$ROOT" != "/" ]; do [ -d "$ROOT/revision_plan" ] && break; ROOT="$(dirn
 [ "$(git -C "$BOARD_DIR" rev-parse --show-toplevel 2>/dev/null)" = "$BOARD_DIR" ] || { echo "Board is not its own checkout" >&2; exit 2; }
 [ -z "$(git -C "$BOARD_DIR" status --porcelain)" ] || { echo "Board has local changes; commit or set them aside" >&2; exit 2; }
 OLD="$(git -C "$BOARD_DIR" rev-parse HEAD)"
-PIN="$(git -C "$ROOT" ls-files --stage -- "$(realpath --relative-to="$ROOT" "$BOARD_DIR")" | awk "$1==160000 {print $2}")"
+PIN="$(git -C "$ROOT" ls-files --stage -- "$(realpath --relative-to="$ROOT" "$BOARD_DIR")" | awk '$1==160000 {print $2}')"
 [ "$OLD" = "$PIN" ] || { echo "Board checkout differs from the project pin" >&2; exit 2; }
 git -C "$BOARD_DIR" fetch --depth 1 origin "refs/tags/$TAG" >/dev/null 2>&1 || { echo "tag $TAG not found in origin" >&2; exit 2; }
 REV="$(git -C "$BOARD_DIR" rev-parse FETCH_HEAD)"
