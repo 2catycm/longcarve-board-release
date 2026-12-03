@@ -98,7 +98,7 @@ frontend_up() {
     # 于是抛异常直接打死 Vite 主进程 -> 5188 掉线(2026-09-25 加 react-query 时实测)。
     # 常驻 dev server 不需要这种会话级的删除保护,对它单独关掉;后端是 Rust,不受影响。
     ( cd "$FRONTEND_DIR"; CODEBUDDY_SAFE_DELETE_ENABLED=0 \
-        nohup npx vite --port "$WEB_PORT" --host "$HOST" \
+        nohup "$FRONTEND_DIR/node_modules/.bin/vite" --port "$WEB_PORT" --host "$HOST" --strictPort \
         >"$LOG_DIR/frontend.log" 2>&1 & echo $! > "$LOG_DIR/frontend.pid" )
     echo "frontend: starting, listening on $HOST:$WEB_PORT (log: $LOG_DIR/frontend.log)"
     [ "$HOST" = "127.0.0.1" ] || echo "frontend: LAN -> http://$(lan_ip):$WEB_PORT"
@@ -106,28 +106,22 @@ frontend_up() {
 
 down_one() {
     name="$1"
-    port="$2"
+    executable="$2"
     pid_file="$LOG_DIR/$name.pid"
-    stopped=0
     if [ -f "$pid_file" ]; then
         pid=$(cat "$pid_file")
-        if kill "$pid" 2>/dev/null; then
-            echo "$name: stopped (pid $pid)"
-            stopped=1
-        fi
+        command=$(ps -p "$pid" -o args= 2>/dev/null || true)
+        case "$command" in
+            *"$executable "*)
+                kill "$pid" 2>/dev/null || true
+                echo "$name: stopped (pid $pid)"
+                ;;
+            *) echo "$name: no matching project process" ;;
+        esac
         rm -f "$pid_file"
+    else
+        echo "$name: not running"
     fi
-    # pid 文件可能因为上一次会话中断而丢失/过期,此时按端口兜底,
-    # 否则残留进程会一直占着端口、让改完的代码进不去(2026-08-05 实测)。
-    orphans=$(lsof -ti "tcp:$port" -sTCP:LISTEN 2>/dev/null || true)
-    if [ -n "$orphans" ]; then
-        echo "$orphans" | while read -r opid; do
-            [ -n "$opid" ] || continue
-            kill "$opid" 2>/dev/null && echo "$name: stopped orphan on port $port (pid $opid)"
-        done
-        stopped=1
-    fi
-    [ "$stopped" -eq 1 ] || echo "$name: not running"
 }
 
 # 首次接入一个论文项目时用: 把 BOARD.md 模板与示例卡铺到卡片目录(已存在的不覆盖)。
@@ -170,9 +164,9 @@ case "${1:-status}" in
     init)     init_cards ;;
     up)       backend_up; frontend_up ;;
     up-api)   backend_up ;;
-    down)     down_one backend 8787; down_one frontend 5188 ;;
+    down)     down_one backend "$RS_BIN"; down_one frontend "$FRONTEND_DIR/node_modules/.bin/vite" ;;
     restart-api)
-        down_one backend 8787
+        down_one backend "$RS_BIN"
         for _ in 1 2 3 4 5 6 7 8 9 10; do
             api_alive || break
             sleep 1
