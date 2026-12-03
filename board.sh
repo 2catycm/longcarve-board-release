@@ -90,7 +90,7 @@ frontend_up() {
         echo "frontend: already running at http://127.0.0.1:$WEB_PORT"
         return 0
     fi
-    [ -d "$FRONTEND_DIR/node_modules" ] || ( cd "$FRONTEND_DIR" && npm install )
+    [ -d "$FRONTEND_DIR/node_modules" ] || ( cd "$FRONTEND_DIR" && npm ci --no-audit --no-fund )
     mkdir -p "$LOG_DIR"
     # IDE 会话会通过 NODE_OPTIONS 注入 safe-delete shim,把 fs.rm 改成"移到回收站"。
     # Vite 预构建依赖时必须 fs.rm 掉 node_modules/.vite 旧缓存;而该 shim 的回收站
