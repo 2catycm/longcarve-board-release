@@ -22,7 +22,36 @@ git -C "$BOARD_DIR" worktree add --detach "$WORK" "$REV" >/dev/null
 PATH="$HOME/.cargo/bin:$PATH"; export PATH
 ( cd "$WORK/backend-rs" && CARGO_TARGET_DIR="$BOARD_DIR/backend-rs/target" cargo build --release ) >"$BOARD_DIR/.logs/store-update.log" 2>&1
 git -C "$BOARD_DIR" checkout --detach "$REV" >/dev/null
-git -C "$ROOT" add -- "$(realpath --relative-to="$ROOT" "$BOARD_DIR")"
 REL="$(realpath --relative-to="$ROOT" "$BOARD_DIR")"
+if [ -f "$ROOT/plugins/catalog.json" ]; then
+  # Keep the project catalog and the gitlink on the same commit; otherwise
+  # plugins.py keeps reporting the board as update_available after a self-update.
+  if ! python3 - "$ROOT/plugins/catalog.json" "$REL" "$REV" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+rel = sys.argv[2]
+revision = sys.argv[3]
+data = json.loads(path.read_text(encoding="utf-8"))
+for plugin in data.get("plugins", []):
+    if plugin.get("path") == rel:
+        plugin["revision"] = revision
+        break
+else:
+    raise SystemExit(f"{rel}: no matching plugin catalog entry")
+path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+PY
+  then
+    git -C "$BOARD_DIR" checkout --detach "$OLD" >/dev/null 2>&1 || true
+    echo "catalog update failed; Board rolled back to $OLD" >&2
+    exit 1
+  fi
+fi
+git -C "$ROOT" add -- "$REL"
+if [ -f "$ROOT/plugins/catalog.json" ]; then
+  git -C "$ROOT" add -- plugins/catalog.json
+fi
 ( sleep 1; cd "$BOARD_DIR"; ./board.sh restart-api >>"$BOARD_DIR/.logs/store-update.log" 2>&1 ) >/dev/null 2>&1 &
 printf "{\"updated\":\"board\",\"tag\":\"%s\",\"previous_revision\":\"%s\",\"pinned_revision\":\"%s\",\"path\":\"%s\",\"restart\":\"scheduled\"}\n" "$TAG" "$OLD" "$REV" "$REL"
