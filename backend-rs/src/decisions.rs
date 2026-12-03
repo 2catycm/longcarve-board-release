@@ -96,10 +96,16 @@ fn body_links(body: &str) -> Vec<String> {
         let word = word.trim_end_matches(|c: char| matches!(c, ',' | '.' | ';' | ':'));
         if word.starts_with("http://") || word.starts_with("https://") {
             links.push(word.to_string());
-        } else if word.contains('/')
-            && (word.ends_with(".md") || word.ends_with(".tex") || word.ends_with(".py") || word.ends_with(".rs"))
-        {
-            links.push(word.to_string());
+        } else if word.contains('/') {
+            let file = [".md", ".tex", ".py", ".rs", ".json", ".yml", ".yaml"]
+                .iter()
+                .any(|ext| word.ends_with(ext));
+            let known_dir = ["revision_plan/", "variants/", "longcarve/", "project_history/"]
+                .iter()
+                .any(|prefix| word.starts_with(prefix));
+            if file || known_dir {
+                links.push(word.to_string());
+            }
         }
         if links.len() >= 8 {
             break;
