@@ -1,0 +1,435 @@
+/* PDF 版本对比：沿用 papers 的稿纸底色与档案蓝，红/绿只用于标注本身。 */
+.diff-panel {
+  margin-top: 18px;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+
+.diff-bar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
+.diff-pickers {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.diff-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.diff-picker select {
+  min-width: 230px;
+  max-width: 340px;
+  padding: 7px 9px;
+  border: 1px solid var(--ink);
+  border-radius: 0;
+  background: var(--card);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.diff-arrow {
+  padding-bottom: 8px;
+  color: var(--blue);
+  font-family: var(--mono);
+  font-size: 15px;
+}
+
+.diff-controls {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.diff-modes {
+  display: flex;
+}
+
+.diff-panel button {
+  padding: 7px 12px;
+  border: 1px solid var(--ink);
+  border-radius: 0;
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: 2px 2px 0 rgba(33, 29, 22, .8);
+  font-family: var(--mono);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.diff-panel button:hover { background: #fff; }
+.diff-panel button:disabled { cursor: wait; opacity: .55; }
+
+.diff-modes button {
+  box-shadow: none;
+  border-right: 0;
+}
+
+.diff-modes button:first-child { border-right: 0; }
+.diff-modes button:last-child { border-right: 1px solid var(--ink); }
+
+.diff-modes button.is-on {
+  background: var(--ink);
+  color: var(--card);
+}
+
+.diff-kicker {
+  display: block;
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: .16em;
+  color: var(--blue);
+}
+
+.diff-note,
+.diff-error {
+  margin-top: 12px;
+  padding: 10px 12px;
+  font-size: 12px;
+}
+
+.diff-note {
+  border-left: 3px solid var(--blue);
+  background: var(--blue-soft);
+}
+
+.diff-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  border-left: 4px solid var(--red);
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.diff-summary {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+  padding: 11px 13px;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--blue);
+  background: color-mix(in srgb, var(--card) 86%, transparent);
+}
+
+.diff-summary.is-clean {
+  border-left-color: var(--green);
+}
+
+.diff-summary-main {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.diff-summary-meta {
+  color: var(--ink-soft);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+.diff-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  color: var(--ink-soft);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.diff-visual {
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr);
+  gap: 14px;
+  margin-top: 14px;
+  align-items: start;
+}
+
+.diff-jump {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 78vh;
+  overflow: auto;
+  padding-right: 4px;
+}
+
+.diff-panel button.diff-jump-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 4px 2px;
+  border: 1px solid var(--line);
+  box-shadow: none;
+  font-size: 10px;
+  line-height: 1.2;
+}
+
+.diff-panel button.diff-jump-item small {
+  color: var(--ink-soft);
+  font-size: 8px;
+}
+
+.diff-panel button.diff-jump-item.is-on {
+  border-color: var(--ink);
+  background: var(--blue-soft);
+  box-shadow: inset 2px 0 0 var(--blue);
+}
+
+.diff-stage {
+  /* position: relative 是必需的: 左侧跳转用 offsetTop 定位, 没有定位上下文时
+     offsetTop 会相对更外层的祖先算, 滚动目标就错了。 */
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  max-height: 78vh;
+  overflow: auto;
+  padding-right: 6px;
+}
+
+.diff-pair {
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--card) 80%, transparent);
+}
+
+.diff-pair.is-on { border-color: var(--ink); }
+
+.diff-pair-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--paper-deep);
+  font-size: 10px;
+}
+
+.diff-pair-head code {
+  color: var(--ink-soft);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+.diff-kind {
+  padding: 1px 6px;
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: .06em;
+  border: 1px solid currentColor;
+}
+
+.diff-kind-changed { color: #9a5b12; }
+.diff-kind-added { color: var(--green); }
+.diff-kind-removed { color: var(--red); }
+.diff-kind-same { color: var(--ink-soft); }
+
+.diff-text-count {
+  margin-left: auto;
+  color: var(--ink-soft);
+  font-family: var(--mono);
+  font-size: 9px;
+}
+
+.diff-pair-body {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--line);
+}
+
+.diff-page {
+  position: relative;
+  background: var(--card);
+}
+
+.diff-page-tag {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  font-family: var(--mono);
+  font-size: 9px;
+  background: var(--paper-deep);
+  color: var(--ink-soft);
+}
+
+.diff-tone-del { color: var(--red); }
+.diff-tone-ins { color: var(--green); }
+
+.diff-page-count { font-size: 9px; }
+
+.diff-sheet {
+  position: relative;
+  line-height: 0;
+  background: #fff;
+  min-height: 200px;
+}
+
+.diff-sheet-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  transition: opacity .18s ease;
+}
+
+.diff-sheet-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--paper-deep);
+  color: var(--ink-soft);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+/* 标注层：只画色块，不挡阅读 —— 文字仍从底图透出来。 */
+.diff-mark {
+  position: absolute;
+  pointer-events: auto;
+  border-radius: 1px;
+  transition: background .12s ease, outline-color .12s ease;
+}
+
+.diff-mark-del {
+  background: rgba(197, 62, 51, .26);
+  outline: 1px solid rgba(197, 62, 51, .55);
+}
+
+.diff-mark-ins {
+  background: rgba(38, 122, 74, .26);
+  outline: 1px solid rgba(38, 122, 74, .55);
+}
+
+.diff-mark.is-hot {
+  background: rgba(197, 62, 51, .48);
+}
+
+.diff-mark-ins.is-hot {
+  background: rgba(38, 122, 74, .48);
+}
+
+.diff-page.is-void {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 240px;
+  background: repeating-linear-gradient(
+    45deg,
+    rgba(33, 29, 22, .04) 0 8px,
+    transparent 8px 16px
+  );
+}
+
+.diff-void {
+  text-align: center;
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+/* 文本对照 */
+.diff-text {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 14px;
+  max-height: 78vh;
+  overflow: auto;
+}
+
+.diff-text-block {
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--card) 82%, transparent);
+}
+
+.diff-text-block > header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--paper-deep);
+}
+
+.diff-text-block > header code {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--ink-soft);
+}
+
+.diff-text-cols {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--line);
+}
+
+.diff-text-col {
+  padding: 10px 12px;
+  background: var(--card);
+}
+
+.diff-text-col p {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.diff-text-del { box-shadow: inset 3px 0 0 var(--red); }
+.diff-text-ins { box-shadow: inset 3px 0 0 var(--green); }
+
+.diff-text-del p { color: #7d2a22; }
+.diff-text-ins p { color: #1d5433; }
+
+.diff-text-empty,
+.diff-empty {
+  margin-top: 16px;
+  padding: clamp(20px, 3vw, 40px);
+  border: 1px dashed var(--line);
+  background: color-mix(in srgb, var(--card) 70%, transparent);
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+.diff-empty h3 {
+  margin: 6px 0 8px;
+  color: var(--ink);
+  font-size: 19px;
+}
+
+.diff-empty p { margin: 0; line-height: 1.75; }
+
+@media (max-width: 900px) {
+  .diff-visual { grid-template-columns: minmax(0, 1fr); }
+  .diff-jump {
+    position: static;
+    flex-direction: row;
+    max-height: none;
+    overflow-x: auto;
+  }
+  .diff-pair-body,
+  .diff-text-cols { grid-template-columns: minmax(0, 1fr); }
+  .diff-picker select { min-width: 0; width: 100%; }
+}

@@ -92,7 +92,7 @@ fn absolute_path(repo_root: &Path, configured: &str) -> Result<PathBuf, AppError
     Ok(repo_root.join(path))
 }
 
-fn ensure_same_origin(headers: &HeaderMap) -> Result<(), AppError> {
+pub(crate) fn ensure_same_origin(headers: &HeaderMap) -> Result<(), AppError> {
     let Some(origin) = headers
         .get(header::ORIGIN)
         .and_then(|value| value.to_str().ok())
@@ -123,9 +123,26 @@ fn modified_seconds(metadata: &std::fs::Metadata) -> u64 {
         .unwrap_or(0)
 }
 
-/// 白名单内的论文路径 -> 规范化绝对路径。`..`、绝对路径、非 PDF 一律拒绝。
-fn resolve_declared(state: &AppState, requested: &str) -> Result<PathBuf, AppError> {
-    let canonical = resolve_declared(&state, requested)?;
+/// 白名单内的论文路径 -> 规范化绝对路径。`..`、绝对路径、逃逸出仓库的路径一律拒绝。
+pub(crate) fn resolve_declared(state: &AppState, requested: &str) -> Result<PathBuf, AppError> {
+    let declared = configured_papers(&state.store.cards_dir)
+        .into_iter()
+        .any(|paper| paper.path == requested);
+    if !declared {
+        return Err(AppError::new(
+            403,
+            format!("该路径未在 BOARD.md 的 papers: 中声明，拒绝访问: {requested}"),
+        ));
+    }
+    let repo_root = crate::repo_root();
+    let absolute = absolute_path(&repo_root, requested)?;
+    let canonical_root = std::fs::canonicalize(&repo_root)
+        .map_err(|error| AppError::new(500, format!("解析仓库根失败: {error}")))?;
+    let canonical = std::fs::canonicalize(&absolute)
+        .map_err(|error| AppError::new(404, format!("读 {} 失败: {error}", absolute.display())))?;
+    if !canonical.starts_with(&canonical_root) {
+        return Err(AppError::new(403, "论文路径不能逃逸出论文仓库"));
+    }
     Ok(canonical)
 }
 
