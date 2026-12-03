@@ -86,6 +86,8 @@ function sourceLabel(plugin) {
 function statusOf(plugin) {
   if (plugin.compatible === false) return { kind: 'attention', label: '需要新版宿主' }
   if (plugin.update_available) return { kind: 'update', label: '可更新' }
+  if (plugin.state === 'enabled') return { kind: 'enabled', label: '已启用' }
+  if (plugin.state === 'available') return { kind: 'available', label: '可安装' }
   return null
 }
 
@@ -128,9 +130,11 @@ function PluginCard({ plugin, onOpen }) {
         <span className="plugin-entry-heading">
           <span className="plugin-entry-title-row">
             <span className="plugin-entry-title">{plugin.title}</span>
-            <Status kind={community ? 'community' : plugin.official === true ? 'official' : 'registered'}>
-              {community ? '社区' : plugin.official === true ? '官方' : '已收录'}
-            </Status>
+            {(community || plugin.official === true) && (
+              <Status kind={community ? 'community' : 'official'}>
+                {community ? '社区' : '官方'}
+              </Status>
+            )}
             {updateState && <Status kind={updateState.kind}>{updateState.label}</Status>}
           </span>
           <span className="plugin-entry-source">{sourceLabel(plugin)}</span>
@@ -357,9 +361,11 @@ function PluginDetails({ plugin, mode, installUrl, close, onInstalled, onUpdated
         <div className="plugin-detail-heading">
           <div className="plugin-detail-title-row">
             <h3 id="plugin-detail-title">{plugin.title}</h3>
-            <Status kind={plugin.community ? 'community' : plugin.official === true ? 'official' : 'registered'}>
-              {plugin.community ? '社区' : plugin.official === true ? '官方' : '已收录'}
-            </Status>
+            {(plugin.community || plugin.official === true) && (
+              <Status kind={plugin.community ? 'community' : 'official'}>
+                {plugin.community ? '社区' : '官方'}
+              </Status>
+            )}
             {updateState && <Status kind={updateState.kind}>{updateState.label}</Status>}
           </div>
           <span className="plugin-detail-kind">{kinds[plugin.kind] || '插件'}{plugin.source ? ' · ' + (sources[plugin.source] || plugin.source) : ''}</span>

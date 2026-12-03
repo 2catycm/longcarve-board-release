@@ -403,6 +403,7 @@
 .plugin-status-registered,
 .plugin-status-register { color: var(--blue); background: var(--blue-soft); }
 .plugin-status-community { color: var(--purple); background: var(--purple-soft); }
+.plugin-status-available { color: var(--blue); background: var(--blue-soft); }
 .plugin-status-enabled,
 .plugin-status-enable { color: var(--green); background: var(--green-soft); }
 .plugin-status-modified,
