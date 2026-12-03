@@ -438,3 +438,10 @@
 .papers-buildjob.is-failed { border-color: #b3261e; }
 .papers-buildjob-head { display: flex; justify-content: space-between; align-items: center; padding: .4rem .65rem; background: #2a271f; font-size: .78rem; }
 .papers-buildjob pre { margin: 0; padding: .6rem .7rem; max-height: 220px; overflow: auto; font-size: .75rem; line-height: 1.45; white-space: pre-wrap; }
+
+.papers-toolchain { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .5rem; margin-top: .55rem; font-size: .75rem; }
+.papers-toolchain > span { padding: .1rem .45rem; border-radius: 99px; border: 1px solid var(--paper-line, #e2ddd0); }
+.papers-toolchain .is-ok { color: #2f7d4f; border-color: #2f7d4f55; background: #f1f8f3; }
+.papers-toolchain .is-bad { color: #b3261e; border-color: #b3261e55; background: #fdf4f3; }
+.papers-toolchain-hint { border: 0 !important; background: transparent !important; color: var(--paper-muted, #7b7464); }
+.papers-variants-actions { display: flex; gap: .4rem; }

@@ -49,6 +49,7 @@ export default function PapersWorkspace() {
   const [revision, setRevision] = useState(0)
   const [core, setCore] = useState(null)
   const [coreError, setCoreError] = useState('')
+  const [doctor, setDoctor] = useState(null)
   const [job, setJob] = useState(null)
   const [building, setBuilding] = useState('')
   const [viewerHeight, setViewerHeight] = useState(() => {
@@ -89,6 +90,16 @@ export default function PapersWorkspace() {
   }, [])
 
   useEffect(() => { loadCore() }, [loadCore])
+
+  const loadDoctor = useCallback(async () => {
+    try {
+      setDoctor(await request('GET', '/api/core/doctor'))
+    } catch (cause) {
+      setDoctor({ ok: false, checks: [], error: cause.message })
+    }
+  }, [])
+
+  useEffect(() => { loadDoctor() }, [loadDoctor])
 
   const startBuild = async (variant, target) => {
     setBuilding(`${variant}:${target}`)
@@ -157,11 +168,30 @@ export default function PapersWorkspace() {
       <section className="papers-variants" aria-label="Core 变体与编译">
         <div className="papers-variants-head">
           <div>
-            <span className="papers-kicker">CORE · VARIANTS</span>
-            <strong>论文变体</strong>
+            <span className="papers-kicker">CORE · BUILD</span>
+            <strong>变体与编译环境</strong>
           </div>
-          <button type="button" onClick={loadCore}>重新识别</button>
+          <div className="papers-variants-actions">
+            <button type="button" onClick={() => { loadCore(); loadDoctor() }}>重新识别</button>
+          </div>
         </div>
+        {doctor && (
+          <div className="papers-toolchain" role="status">
+            <span className={doctor.ok ? 'is-ok' : 'is-bad'}>
+              {doctor.ok ? '编译环境就绪' : '编译环境不完整'}
+            </span>
+            {doctor.checks.map((check) => (
+              <span key={check.name} className={check.ok ? 'is-ok' : 'is-bad'} title={check.ok ? check.version : check.hint}>
+                {check.name}{check.ok ? '' : ' ✕'}
+              </span>
+            ))}
+            {!doctor.ok && (
+              <span className="papers-toolchain-hint">
+                {doctor.checks.find((check) => !check.ok)?.hint || doctor.error || ''}
+              </span>
+            )}
+          </div>
+        )}
         {coreError && <p className="papers-variant-note">Core 未就绪：{coreError}</p>}
         {!coreError && core && core.variants.length === 0 && (
           <p className="papers-variant-note">
