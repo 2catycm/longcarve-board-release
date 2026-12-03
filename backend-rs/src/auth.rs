@@ -104,15 +104,35 @@ fn https_host(host: &str) -> bool {
         .is_ok_and(|trusted| trusted == format!("https://{host}"))
 }
 
-/// 浏览器写操作必须同源；没有 Origin 的命令行客户端放行。
+/// 去掉端口，只保留 host。看板前端与 API 通常不在同一端口
+/// （vite preview 5194 代理到 8794），所以同源判断必须看 hostname 而不是 host:port。
+fn hostname(value: &str) -> &str {
+    let value = value
+        .strip_prefix("http://")
+        .or_else(|| value.strip_prefix("https://"))
+        .unwrap_or(value);
+    let value = value.split('/').next().unwrap_or(value);
+    if value.starts_with('[') {
+        return value.split(']').next().map(|head| &head[1..]).unwrap_or(value);
+    }
+    value.split(':').next().unwrap_or(value)
+}
+
+/// 浏览器写操作必须与看板同一 hostname；没有 Origin 的命令行客户端放行。
 pub fn same_origin(headers: &HeaderMap) -> bool {
     let Some(origin) = headers.get("origin").and_then(|value| value.to_str().ok()) else {
         return true;
     };
-    let host = host(headers);
-    origin == format!("http://{host}")
-        || origin == format!("https://{host}")
-        || (loopback_host(host) && origin == "http://localhost")
+    let board_host = hostname(host(headers));
+    if origin == "null" || board_host.is_empty() {
+        return false;
+    }
+    if hostname(origin).eq_ignore_ascii_case(board_host) {
+        return true;
+    }
+    std::env::var("LONGCARVE_BOARD_ORIGIN")
+        .ok()
+        .is_some_and(|extra| hostname(&extra).eq_ignore_ascii_case(hostname(origin)))
 }
 
 pub fn has_local_ui_proof(headers: &HeaderMap) -> bool {
@@ -274,6 +294,10 @@ mod tests {
     fn same_origin_accepts_lan_and_rejects_foreign() {
         assert!(same_origin(&headers(
             "10.103.10.88:5194",
+            Some("http://10.103.10.88:5194")
+        )));
+        assert!(same_origin(&headers(
+            "10.103.10.88:8794",
             Some("http://10.103.10.88:5194")
         )));
         assert!(!same_origin(&headers(

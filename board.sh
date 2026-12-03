@@ -267,7 +267,9 @@ case "${1:-status}" in
     build-rs)
         PATH="$HOME/.cargo/bin:$PATH"
         export PATH
-        (cd "$RS_DIR" && cargo build --release)
+        # 必须落到本机隔离目录：共享 target/release 在异构机器之间会互相覆盖，
+        # 而 up 只启动 $RS_BIN（by-host 路径）。
+        (cd "$RS_DIR" && cargo build --release --target-dir "$RS_TARGET_DIR")
         ;;
     status)
         if api_alive; then
