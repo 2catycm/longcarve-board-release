@@ -14,7 +14,7 @@ OLD="$(git -C "$BOARD_DIR" rev-parse HEAD)"
 PIN="$(git -C "$ROOT" ls-files --stage -- "$(realpath --relative-to="$ROOT" "$BOARD_DIR")" | awk '$1==160000 {print $2}')"
 [ "$OLD" = "$PIN" ] || { echo "Board checkout differs from the project pin" >&2; exit 2; }
 git -C "$BOARD_DIR" fetch --depth 1 origin "refs/tags/$TAG" >/dev/null 2>&1 || { echo "tag $TAG not found in origin" >&2; exit 2; }
-REV="$(git -C "$BOARD_DIR" rev-parse FETCH_HEAD)"
+REV="$(git -C "$BOARD_DIR" rev-parse "FETCH_HEAD^{commit}")"
 WORK="$(mktemp -d)"
 rmdir "$WORK"
 trap "git -C \"$BOARD_DIR\" worktree remove --force \"$WORK\" >/dev/null 2>&1 || rm -rf \"$WORK\"" EXIT
