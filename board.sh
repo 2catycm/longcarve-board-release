@@ -201,6 +201,24 @@ down_one() {
     else
         echo "$name: not running"
     fi
+    # pid 文件可能来自上一轮实例或已被别的启动方式覆盖；以端口上的真实监听者兜底，
+    # 否则 down/up 会以为停掉了，实际旧进程仍占着端口、新进程绑定失败。
+    port="$API_PORT"
+    [ "$name" = frontend ] && port="$WEB_PORT"
+    if command -v ss >/dev/null 2>&1; then
+        listener=$(ss -ltnp 2>/dev/null | grep ":$port " | sed -n 's/.*pid=\([0-9]*\).*/\1/p' | head -1)
+    else
+        listener=$(lsof -nP -iTCP:"$port" -sTCP:LISTEN -t 2>/dev/null | head -1)
+    fi
+    if [ -n "$listener" ]; then
+        listener_cmd=$(ps -p "$listener" -o args= 2>/dev/null || true)
+        case "$listener_cmd" in
+            *"$executable "*)
+                kill "$listener" 2>/dev/null || true
+                echo "$name: stopped listener on :$port (pid $listener)"
+                ;;
+        esac
+    fi
 }
 
 # 首次接入一个论文项目时用: 把 BOARD.md 模板与示例卡铺到卡片目录(已存在的不覆盖)。
