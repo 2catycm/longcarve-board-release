@@ -16,10 +16,11 @@ pub fn log_dir() -> PathBuf {
 }
 
 fn agent_bin() -> String {
-    std::env::var("BOARD_AI_AGENT_BIN")
+    let configured = std::env::var("BOARD_AI_AGENT_BIN")
         .ok()
         .filter(|bin| !bin.trim().is_empty())
-        .unwrap_or_else(crate::ai_fill::configured_agent)
+        .unwrap_or_else(crate::ai_fill::configured_agent);
+    crate::ai_fill::which_bin(&configured).unwrap_or(configured)
 }
 
 fn agent_args(bin: &str, prompt: &str, root: &std::path::Path) -> Vec<String> {
@@ -241,20 +242,7 @@ fn tail(path: &str, lines: usize) -> String {
 }
 
 fn which(bin: &str) -> Option<String> {
-    if bin.contains('/') {
-        return if std::path::Path::new(bin).exists() {
-            Some(bin.to_string())
-        } else {
-            None
-        };
-    }
-    for dir in std::env::var("PATH").unwrap_or_default().split(':') {
-        let p = std::path::Path::new(dir).join(bin);
-        if p.exists() {
-            return Some(p.to_string_lossy().to_string());
-        }
-    }
-    None
+    crate::ai_fill::which_bin(bin)
 }
 
 /// 起后台进程。用 `setsid` 包装,让后端重启也不打断它(与 Python 的 start_new_session 同效果)。
@@ -275,6 +263,7 @@ fn spawn_agent(prompt: &str, log_path: &std::path::Path) -> std::io::Result<Chil
         c
     };
     cmd.current_dir(&root)
+        .env("PATH", crate::ai_fill::agent_path())
         .stdout(log.try_clone()?)
         .stderr(log)
         .stdin(std::process::Stdio::null())
