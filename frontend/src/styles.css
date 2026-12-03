@@ -1577,6 +1577,7 @@ button.fold-all { font-family: var(--serif); font-size: 12px; padding: 4px 10px;
 /* 触屏没有 hover: 卡片右上角的小工具(选入/MD/复制)必须常显, 否则手机上点不到 */
 @media (hover: none) {
   .card-tools { opacity: 1; }
+  .card-title { padding-right: 62px; }
   button.tool { padding: 0 8px; line-height: 22px; font-size: 11px; }
 }
 
