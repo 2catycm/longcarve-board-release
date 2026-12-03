@@ -212,11 +212,15 @@ async fn main() {
             "/api/ai-config",
             get(handlers::get_ai_config).put(handlers::put_ai_config),
         )
+        .route("/api/ai-config/discover", post(handlers::discover_magpie))
         .route("/api/related", get(handlers::related))
         .route("/api/conflicts/resolve", post(handlers::resolve_conflict))
         // 论文预览保持 88 已验证的只读白名单实现。
         .route("/api/plugins", get(plugins::list))
         .route("/api/plugins/session", get(plugins::session))
+        .route("/api/plugins/surfaces", get(plugins::surfaces))
+        .route("/api/plugins/{id}/ui/{*path}", get(plugins::ui))
+        .route("/api/plugins/{id}/openapi.json", get(plugins::openapi))
         .route("/api/plugins/discover", get(plugins::discover))
         .route("/api/plugins/{id}/plan", get(plugins::plan))
         .route("/api/plugins/updates", get(plugins::updates))

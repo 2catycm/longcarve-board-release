@@ -1,11 +1,13 @@
 //! AI 补全/改写 —— 原先对应 Python `app/ai_fill.py`,该实现已于 2026-09-26 归档
 //! (早先的 Python 实现在 deprecated/backend_python_20260805/,端点语义一致,已归档)。
-//! 配置优先级: BOARD_AI_* 环境变量 > 前端配置文件(.board_ai_config.json) > ~/.codewhale(IDE 正在用的模型) > ANTHROPIC_*。
+//! 配置优先级: 显式环境变量 > `config/ai.json` + `config/ai.secret.json` > 旧 Board 文件
+//! (`.board_ai_config.json`) > ~/.codewhale > ANTHROPIC_*。`config/ai.json` 是 LongCarve
+//! AI 插件（`longcarve/plugins/ai`）的统一配置；Board 在这里只做一个读取/写入的宿主适配。
 use std::time::Duration;
 
 use serde_json::{Value as Json, json};
 
-pub const DEFAULT_MODEL: &str = "DeepSeek-V4-Flash-0731";
+pub const DEFAULT_MODEL: &str = "auto/deepseek-v4.1-flash";
 
 #[derive(Clone, Debug)]
 pub struct AiConfig {
@@ -52,11 +54,24 @@ fn file_config() -> (String, String, String) {
 }
 
 pub fn config() -> AiConfig {
-    let base = std::env::var("BOARD_AI_BASE_URL").unwrap_or_default();
-    let key = std::env::var("BOARD_AI_KEY").unwrap_or_default();
-    let model = std::env::var("BOARD_AI_MODEL").unwrap_or_default();
+    let base = env_first(&["BOARD_AI_BASE_URL", "LONGCARVE_AI_BASE_URL"]);
+    let key = env_first(&["BOARD_AI_KEY", "LONGCARVE_AI_API_KEY"]);
+    let model = env_first(&["BOARD_AI_MODEL", "LONGCARVE_AI_MODEL"]);
     let (mut base, mut key, mut model) = (base, key, model);
-    // 前端配置文件(优先于 codewhale / anthropic,低于显式环境变量)
+    // 统一 AI 插件配置(优先于旧 Board 文件,低于显式环境变量)。
+    if base.is_empty() || key.is_empty() || model.is_empty() {
+        let (sb, sk, sm, _, _, _) = shared_values();
+        if base.is_empty() {
+            base = sb;
+        }
+        if key.is_empty() {
+            key = sk;
+        }
+        if model.is_empty() {
+            model = sm;
+        }
+    }
+    // 旧 Board 配置文件(兼容已有部署;新配置应由 AI 插件写入)。
     if base.is_empty() || key.is_empty() || model.is_empty() {
         let (fb, fk, fm) = file_config();
         if base.is_empty() {
@@ -109,6 +124,208 @@ pub fn config() -> AiConfig {
             .and_then(|s| s.parse().ok())
             .unwrap_or(60),
     }
+}
+
+fn env_first(names: &[&str]) -> String {
+    for name in names {
+        if let Ok(value) = std::env::var(name) {
+            if !value.trim().is_empty() {
+                return value.trim().to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+pub fn shared_config_path() -> std::path::PathBuf {
+    crate::repo_root().join("config").join("ai.json")
+}
+
+pub fn shared_secret_path() -> std::path::PathBuf {
+    crate::repo_root().join("config").join("ai.secret.json")
+}
+
+fn read_doc(path: &std::path::Path) -> Json {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(|| json!({}))
+}
+
+/// (base, key, model, agent, magpie_url, magpie_token) from the unified files.
+fn shared_values() -> (String, String, String, String, String, String) {
+    let public = read_doc(&shared_config_path());
+    let secret = read_doc(&shared_secret_path());
+    let text = |doc: &Json, path: &[&str]| -> String {
+        let mut value = doc;
+        for part in path {
+            value = match value.get(*part) {
+                Some(next) => next,
+                None => return String::new(),
+            };
+        }
+        value.as_str().unwrap_or("").trim().to_string()
+    };
+    (
+        text(&public, &["provider", "base_url"]).trim_end_matches('/').to_string(),
+        text(&secret, &["provider", "api_key"]),
+        text(&public, &["provider", "model"]),
+        text(&public, &["agent", "default"]),
+        text(&public, &["magpie", "base_url"]).trim_end_matches('/').to_string(),
+        text(&secret, &["magpie", "token"]),
+    )
+}
+
+/// Public, non-secret view used by the Board config endpoint.
+pub fn shared_public_values() -> (String, String, String, String, String, String) {
+    let (base, _key, model, agent, magpie_url, _token) = shared_values();
+    (base, String::new(), model, agent, magpie_url, String::new())
+}
+
+pub fn shared_magpie_url() -> String {
+    shared_values().4
+}
+
+pub fn shared_magpie_token_set() -> bool {
+    !shared_values().5.is_empty()
+}
+
+/// Board 显示/调用的默认 agent；显式 BOARD_AI_AGENT 优先。
+pub fn configured_agent() -> String {
+    let explicit = env_first(&["BOARD_AI_AGENT", "LONGCARVE_AI_AGENT"]);
+    let configured = if !explicit.is_empty() {
+        explicit
+    } else {
+        let (_, _, _, agent, _, _) = shared_values();
+        if !agent.is_empty() {
+            agent
+        } else {
+            "claude".to_string()
+        }
+    };
+    // 配置指向的二进制不在 PATH 时，退到本机实际可用的 agent；都没有则保留配置，
+    // 让 /api/ai-commit 报一个明确的“找不到”错误，而不是悄悄换一个不存在的命令。
+    if which_bin(&configured).is_some() {
+        return configured;
+    }
+    for fallback in ["claude", "codex", "codewhale"] {
+        if which_bin(fallback).is_some() {
+            return fallback.to_string();
+        }
+    }
+    configured
+}
+
+pub fn which_bin(bin: &str) -> Option<String> {
+    if bin.contains('/') {
+        return if std::path::Path::new(bin).exists() {
+            Some(bin.to_string())
+        } else {
+            None
+        };
+    }
+    for dir in std::env::var("PATH").unwrap_or_default().split(':') {
+        let path = std::path::Path::new(dir).join(bin);
+        if path.exists() {
+            return Some(path.to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
+/// 给前端/Agent 状态用的脱敏视图。
+pub fn agent_status() -> Json {
+    let (_, _, _, configured, _, _) = shared_values();
+    let default = configured_agent();
+    let mut agents = serde_json::Map::new();
+    for name in ["claude", "codex"] {
+        let bin = name;
+        agents.insert(
+            name.to_string(),
+            json!({
+                "bin": bin,
+                "available": which_bin(bin).is_some(),
+                "path": which_bin(bin),
+            }),
+        );
+    }
+    json!({
+        "default": default,
+        "configured": configured,
+        "agents": agents,
+    })
+}
+
+/// 写统一配置。空 key/token 表示保留旧值，与 Board 现有表单语义一致。
+pub fn write_shared(
+    base: &str,
+    key: &str,
+    model: &str,
+    agent: &str,
+    magpie_url: &str,
+    magpie_token: &str,
+) -> Result<(), String> {
+    let public_path = shared_config_path();
+    let secret_path = shared_secret_path();
+    let mut public = read_doc(&public_path);
+    if !public.is_object() {
+        public = json!({});
+    }
+    let mut secret = read_doc(&secret_path);
+    if !secret.is_object() {
+        secret = json!({});
+    }
+    public["schema_version"] = json!(1);
+    for key in ["provider", "agent", "magpie"] {
+        if !public.get(key).is_some_and(Json::is_object) {
+            public[key] = json!({});
+        }
+    }
+    for key in ["provider", "magpie"] {
+        if !secret.get(key).is_some_and(Json::is_object) {
+            secret[key] = json!({});
+        }
+    }
+    if !base.trim().is_empty() {
+        public["provider"]["base_url"] = json!(base.trim().trim_end_matches('/'));
+        public["provider"]["source"] = json!("board");
+    }
+    if !model.trim().is_empty() {
+        public["provider"]["model"] = json!(model.trim());
+    }
+    if !agent.trim().is_empty() {
+        public["agent"]["default"] = json!(agent.trim());
+    }
+    if !magpie_url.trim().is_empty() {
+        public["magpie"]["base_url"] = json!(magpie_url.trim().trim_end_matches('/'));
+    }
+    if !key.trim().is_empty() {
+        secret["provider"]["api_key"] = json!(key.trim());
+    }
+    if !magpie_token.trim().is_empty() {
+        secret["magpie"]["token"] = json!(magpie_token.trim());
+    }
+    if let Some(parent) = public_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败: {}", e))?;
+    }
+    std::fs::write(
+        &public_path,
+        serde_json::to_string_pretty(&public).unwrap_or_default(),
+    )
+    .map_err(|e| format!("写 AI 配置失败: {}", e))?;
+    if secret.as_object().map(|object| !object.is_empty()).unwrap_or(false) {
+        std::fs::write(
+            &secret_path,
+            serde_json::to_string_pretty(&secret).unwrap_or_default(),
+        )
+        .map_err(|e| format!("写 AI 密钥失败: {}", e))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&secret_path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+    Ok(())
 }
 
 /// 极简 TOML 读取: 只认 `provider = "x"` 与 `[providers.x]` 段里的 base_url / model。

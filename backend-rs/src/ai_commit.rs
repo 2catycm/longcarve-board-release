@@ -1,5 +1,5 @@
-//! 后台让 codewhale agent 替人做 commit + 回链 —— 原先对应 Python `app/ai_commit.py`,
-//! 该实现已于 2026-09-26 归档(见 _archive/backend_python_20260926/)。
+//! 后台让本机 agent（Claude Code / Codex，默认由 AI 插件配置选择）替人做 commit + 回链。
+//! 原先对应 Python `app/ai_commit.py`，该实现已于 2026-09-26 归档（见 _archive/backend_python_20260926/）。
 //! 安全边界: 只提交与这张卡相关的文件、绝不 push、判断不出就 SKIP。
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -16,7 +16,39 @@ pub fn log_dir() -> PathBuf {
 }
 
 fn agent_bin() -> String {
-    std::env::var("BOARD_AI_AGENT_BIN").unwrap_or_else(|_| "codewhale".to_string())
+    std::env::var("BOARD_AI_AGENT_BIN")
+        .ok()
+        .filter(|bin| !bin.trim().is_empty())
+        .unwrap_or_else(crate::ai_fill::configured_agent)
+}
+
+fn agent_args(bin: &str, prompt: &str, root: &std::path::Path) -> Vec<String> {
+    let base = std::path::Path::new(bin)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(bin);
+    if base.contains("claude") {
+        return vec![
+            "-p".to_string(),
+            prompt.to_string(),
+            "--output-format".to_string(),
+            "text".to_string(),
+            "--dangerously-skip-permissions".to_string(),
+        ];
+    }
+    if base.contains("codex") {
+        return vec![
+            "exec".to_string(),
+            "--sandbox".to_string(),
+            "workspace-write".to_string(),
+            "--approve-for-me".to_string(),
+            "-C".to_string(),
+            root.to_string_lossy().to_string(),
+            prompt.to_string(),
+        ];
+    }
+    // codewhale 及兼容的 `exec --auto` harness。
+    vec!["exec".to_string(), "--auto".to_string(), prompt.to_string()]
 }
 
 pub struct Job {
@@ -52,7 +84,7 @@ impl AiCommit {
             Some(p) => (true, p),
             None => (
                 false,
-                format!("找不到 {}(可用 BOARD_AI_AGENT_BIN 指定路径)", bin),
+                format!("找不到 {}（可用 BOARD_AI_AGENT_BIN 或 AI 设置页的默认 Agent 指定）", bin),
             ),
         }
     }
@@ -235,11 +267,11 @@ fn spawn_agent(prompt: &str, log_path: &std::path::Path) -> std::io::Result<Chil
         .open(log_path)?;
     let mut cmd = if which("setsid").is_some() {
         let mut c = Command::new("setsid");
-        c.arg(&bin).arg("exec").arg("--auto").arg(prompt);
+        c.arg(&bin).args(agent_args(&bin, prompt, &root));
         c
     } else {
         let mut c = Command::new(&bin);
-        c.arg("exec").arg("--auto").arg(prompt);
+        c.args(agent_args(&bin, prompt, &root));
         c
     };
     cmd.current_dir(&root)
