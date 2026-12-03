@@ -125,7 +125,32 @@ fn modified_seconds(metadata: &std::fs::Metadata) -> u64 {
 
 /// 白名单内的论文路径 -> 规范化绝对路径。`..`、绝对路径、非 PDF 一律拒绝。
 fn resolve_declared(state: &AppState, requested: &str) -> Result<PathBuf, AppError> {
-    let canonical = resolve_declared(&state, requested)?;
+    let declared = configured_papers(&state.store.cards_dir)
+        .into_iter()
+        .any(|paper| paper.path == requested);
+    if !declared {
+        return Err(AppError::new(
+            403,
+            "该路径未在 BOARD.md 的 papers: 中声明，拒绝访问",
+        ));
+    }
+    let repo_root = crate::repo_root();
+    let absolute = absolute_path(&repo_root, requested)?;
+    let canonical_root = std::fs::canonicalize(&repo_root)
+        .map_err(|error| AppError::new(500, format!("解析仓库根失败: {error}")))?;
+    let canonical = std::fs::canonicalize(&absolute)
+        .map_err(|error| AppError::new(404, format!("读 {} 失败: {error}", absolute.display())))?;
+    if !canonical.starts_with(&canonical_root) {
+        return Err(AppError::new(403, "论文路径不能逃逸出论文仓库"));
+    }
+    if canonical
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.eq_ignore_ascii_case("pdf"))
+        != Some(true)
+    {
+        return Err(AppError::new(415, "论文预览仅支持 PDF 文件"));
+    }
     Ok(canonical)
 }
 
@@ -207,32 +232,7 @@ pub async fn file(
     if requested.is_empty() {
         return Err(AppError::new(422, "缺少 path 参数"));
     }
-    let declared = configured_papers(&state.store.cards_dir)
-        .into_iter()
-        .any(|paper| paper.path == requested);
-    if !declared {
-        return Err(AppError::new(
-            403,
-            "该路径未在 BOARD.md 的 papers: 中声明，拒绝访问",
-        ));
-    }
-    let repo_root = crate::repo_root();
-    let absolute = absolute_path(&repo_root, requested)?;
-    let canonical_root = std::fs::canonicalize(&repo_root)
-        .map_err(|error| AppError::new(500, format!("解析仓库根失败: {error}")))?;
-    let canonical = std::fs::canonicalize(&absolute)
-        .map_err(|error| AppError::new(404, format!("读 {} 失败: {error}", absolute.display())))?;
-    if !canonical.starts_with(&canonical_root) {
-        return Err(AppError::new(403, "论文路径不能逃逸出论文仓库"));
-    }
-    if canonical
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map(|ext| ext.eq_ignore_ascii_case("pdf"))
-        != Some(true)
-    {
-        return Err(AppError::new(415, "论文预览仅支持 PDF 文件"));
-    }
+    let canonical = resolve_declared(&state, requested)?;
     let metadata = tokio::fs::metadata(&canonical)
         .await
         .map_err(|error| AppError::new(404, format!("读 {} 失败: {error}", canonical.display())))?;
