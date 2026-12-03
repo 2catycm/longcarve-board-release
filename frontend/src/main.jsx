@@ -2,6 +2,7 @@ import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { QueryClientProvider } from '@tanstack/react-query'
 import App from './App.jsx'
+import { AuthGate, AuthProvider } from './auth.jsx'
 import { queryClient, startPersisting } from './boardQuery.js'
 // 伪代码渲染需要 katex(行内数学)与 pseudocode 自带样式。放在 styles.css 之前,
 // 让本仓的主题覆盖优先生效。
@@ -16,7 +17,11 @@ startPersisting()
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>
     <QueryClientProvider client={queryClient}>
-      <App />
+      <AuthProvider>
+        <AuthGate>
+          <App />
+        </AuthGate>
+      </AuthProvider>
     </QueryClientProvider>
   </React.StrictMode>,
 )

@@ -19,3 +19,6 @@ __pycache__/
 
 # OS
 .DS_Store
+
+# 本地构建缓存(任意 CARGO_TARGET_DIR 落在仓根时)
+/target/

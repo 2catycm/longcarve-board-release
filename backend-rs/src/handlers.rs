@@ -1922,16 +1922,28 @@ pub async fn resolve_conflict(
 /// 每次请求都重读文件,不在进程里缓存。
 pub async fn labels() -> R<AxJson<Json>> {
     let path = crate::repo_root().join("output").join("label_numbers.json");
-    let text = std::fs::read_to_string(&path).map_err(|e| {
-        AppError::new(
-            404,
-            format!(
-                "读 {} 失败: {}。先跑 `make v V=iclr27`,再 `python3 tools/board_refs.py --emit-json`",
-                path.display(),
-                e
-            ),
-        )
-    })?;
+    // 还没编译过的新项目没有这个文件,是常态而不是错误: 返回空表,前端照常显示 label。
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(AxJson(json!({
+                "primary": "",
+                "generated_at": Json::Null,
+                "convention": Json::Null,
+                "aux": Json::Null,
+                "aux_mtime": Json::Null,
+                "labels": {},
+                "aliases": {},
+                "other_variants": [],
+            })));
+        }
+        Err(error) => {
+            return Err(AppError::new(
+                500,
+                format!("读 {} 失败: {}", path.display(), error),
+            ));
+        }
+    };
     let doc: Json = serde_json::from_str(&text)
         .map_err(|e| AppError::new(500, format!("label_numbers.json 解析失败: {}", e)))?;
 

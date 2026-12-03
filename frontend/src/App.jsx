@@ -15,6 +15,7 @@ import ReviewWorkspace from './review/ReviewWorkspace.jsx'
 import PapersWorkspace from './papers/PapersWorkspace.jsx'
 import DecisionsWorkspace from './decisions/DecisionsWorkspace.jsx'
 import ThemePicker from './theme.jsx'
+import { AuthMenu } from './auth.jsx'
 import SearchView from './search/SearchView.jsx'
 import PluginStore from './plugins/PluginStore.jsx'
 // skill 包原文(?raw = 打包时把文件内容内联进来)。「文档」页给人看、给 agent 下载,
@@ -2139,7 +2140,8 @@ function DocsView({ notify }) {
   const [swagger, setSwagger] = useState(null)
   useEffect(() => {
     let alive = true
-    fetch(`${base}/openapi.json`)
+    // 探的是「当前这个后端」,不要写死 8787 —— 局域网/反代/映射端口时会打到别的服务。
+    fetch('/openapi.json')
       .then((r) => { if (alive) setSwagger(r.ok) })
       .catch(() => { if (alive) setSwagger(false) })
     return () => { alive = false }
@@ -2986,6 +2988,7 @@ export default function App() {
           ))}
         </nav>
         <ThemePicker />
+        <AuthMenu notify={notify} />
         {/* 审稿视图自带目标横幅与进度,隐藏看板专属状态控件,让 rebuttal 目标占据首屏 */}
         {view !== 'review' && view !== 'plugins' && !String(view).startsWith('plugin:') && (<>
         <button

@@ -50,10 +50,16 @@ export async function request(method, path, body, { timeout = 15000, base = '' }
     if (!res.ok) {
       const raw = await res.text().catch(() => '')
       let msg = `${res.status}: ${raw}`
+      let body = null
       try {
-        const d = JSON.parse(raw)
-        if (d && typeof d.detail === 'string') msg = d.detail
+        body = JSON.parse(raw)
+        if (body && typeof body.detail === 'string') msg = body.detail
+        else if (body && typeof body.error === 'string') msg = body.error
       } catch { /* 非 JSON 就退回原文 */ }
+      // 看板上锁后会回 401 + auth_required;广播出去,AuthGate 立刻换成登录页。
+      if (res.status === 401 && body && body.auth_required) {
+        window.dispatchEvent(new CustomEvent('lc-auth-required'))
+      }
       throw new HttpError(res.status, msg)
     }
     return res.status === 204 ? null : await res.json()

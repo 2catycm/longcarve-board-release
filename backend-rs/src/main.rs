@@ -145,9 +145,13 @@ async fn main() {
     }
 
     let app = Router::new()
+        .route("/api/auth/status", get(auth::status))
         .route("/api/auth/session", get(auth::status))
         .route("/api/auth/login", post(auth::login))
         .route("/api/auth/logout", post(auth::logout))
+        .route("/api/auth/password", post(auth::set_password))
+        .route("/api/auth/disable", post(auth::disable))
+        .route("/api/auth/tokens", post(auth::create_token).delete(auth::revoke_tokens))
         .route("/api/review/workspace", get(review::workspace))
         .route("/api/review/comments", post(review::comment))
         .route(
@@ -263,6 +267,10 @@ async fn main() {
         .route("/api/focus/stop", post(handlers::stop_focus))
         .route("/api/focus/note", post(handlers::add_note))
         .route("/api/focus/assign", post(handlers::assign_focus))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            auth::gate,
+        ))
         .with_state(state)
         .layer(CompressionLayer::new())
         .layer(CorsLayer::permissive());
