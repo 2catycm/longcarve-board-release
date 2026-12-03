@@ -3102,6 +3102,7 @@ export default function App() {
 
       {view === 'search' && <SearchView onOpen={setOpenId} />}
 
+      {view === 'knowledge' && <KnowledgeView issues={issues} onOpen={setOpenId} />}
       {view === 'docs' && <DocsView notify={notify} />}
       {view === 'decisions' && <DecisionsWorkspace />}
 
