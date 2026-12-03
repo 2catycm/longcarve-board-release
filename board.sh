@@ -119,10 +119,17 @@ backend_up() {
     rust_up
 }
 
+# 二进制缺失、或比源码旧,都要重编。git checkout 会刷新源码 mtime,
+# 所以升级 board 后 `up` 不会悄悄继续跑旧后端(实测升级后 /api/auth/status 仍 404)。
+needs_build() {
+    [ -x "$RS_BIN" ] || return 0
+    [ -n "$(find "$RS_DIR/src" "$RS_DIR/Cargo.toml" -newer "$RS_BIN" -print -quit 2>/dev/null)" ]
+}
+
 rust_up() {
     prepare_local_plugin_ui
-    if [ ! -x "$RS_BIN" ]; then
-        # 二进制不存在就现编(与 venv 自愈同一套思路: 编译产物是可再生产的)
+    if needs_build; then
+        # 二进制不存在或落后于源码就现编(编译产物是可再生产的,不应被跨版本复用)
         echo "backend: 编译 Rust 后端(release,首次 1-2 分钟)..."
         PATH="$HOME/.cargo/bin:$PATH"
         export PATH
