@@ -1644,21 +1644,30 @@ pub async fn get_ai_config() -> R<AxJson<Json>> {
     } else {
         format!("{}***{}", &cfg.key[..3], &cfg.key[cfg.key.len() - 4..])
     };
-    // 文件配置是否存在(用于前端区分"文件配的" vs"环境变量/codewhale 兜底的")
-    let file_exists = ai_fill::config_file_path().exists();
+    // 统一配置与旧 Board 文件任一存在，都算"文件配的"。
+    let shared_exists = ai_fill::shared_config_path().exists();
+    let file_exists = shared_exists || ai_fill::config_file_path().exists();
+    let (_, _, _, _, magpie_url, _) = ai_fill::shared_public_values();
     Ok(AxJson(json!({
         "base_url": cfg.base,
         "model": cfg.model,
         "key_masked": masked,
         "key_set": !cfg.key.is_empty(),
         "from_file": file_exists,
-        "config_path": ai_fill::config_file_path().display().to_string(),
+        "from_shared": shared_exists,
+        "config_path": ai_fill::shared_config_path().display().to_string(),
+        "legacy_config_path": ai_fill::config_file_path().display().to_string(),
+        "provider": { "base_url": cfg.base, "model": cfg.model, "source": if shared_exists { "shared" } else { "legacy" } },
+        "magpie": { "base_url": magpie_url, "token_set": ai_fill::shared_magpie_token_set() },
+        "agent": ai_fill::agent_status(),
     })))
 }
 
-/// PUT /api/ai-config —— 前端写 AI 配置到 `.board_ai_config.json`。
+/// PUT /api/ai-config —— 前端写统一 AI 配置。
 ///
-/// body: {base_url, key, model}。key 为空串时保留原 key(前端回显是脱敏的,不想覆盖就别传)。
+/// body: {base_url, key, model, agent, magpie_url, magpie_token}。key/token 为空串时保留旧值。
+/// 新配置写 `config/ai.json` + `config/ai.secret.json`；若旧 Board 文件已存在，则同步更新一份，
+/// 让尚未升级的调用方仍能读到，但不再作为新项目的首选。
 pub async fn put_ai_config(AxJson(b): AxJson<Json>) -> R<AxJson<Json>> {
     let path = ai_fill::config_file_path();
     // 读旧文件(保留未传的字段,尤其 key)
@@ -1686,17 +1695,94 @@ pub async fn put_ai_config(AxJson(b): AxJson<Json>) -> R<AxJson<Json>> {
     let key = pick("key")
         .or_else(|| old.get("key").and_then(|v| v.as_str()).map(String::from))
         .unwrap_or_default();
-    let doc = json!({ "base_url": base_url, "key": key, "model": model });
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+    let agent = pick("agent").unwrap_or_else(ai_fill::configured_agent);
+    let magpie_url = pick("magpie_url").unwrap_or_default();
+    let magpie_token = pick("magpie_token").unwrap_or_default();
+
+    ai_fill::write_shared(&base_url, &key, &model, &agent, &magpie_url, &magpie_token)
+        .map_err(|e| AppError::new(500, e))?;
+
+    // 兼容旧调用方：只在旧文件已经存在时同步，避免新项目又生成一份重复配置。
+    if path.exists() {
+        let doc = json!({ "base_url": base_url, "key": key, "model": model });
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        std::fs::write(
+            &path,
+            serde_json::to_string_pretty(&doc).unwrap_or_default(),
+        )
+        .map_err(|e| AppError::new(500, format!("写旧配置失败: {}", e)))?;
     }
-    std::fs::write(
-        &path,
-        serde_json::to_string_pretty(&doc).unwrap_or_default(),
-    )
-    .map_err(|e| AppError::new(500, format!("写配置失败: {}", e)))?;
     // 回显脱敏结果
     get_ai_config().await
+}
+
+/// POST /api/ai-config/discover —— 探测本机/已配置的 Magpie。
+pub async fn discover_magpie() -> R<AxJson<Json>> {
+    let candidates = [
+        std::env::var("MAGPIE_URL").unwrap_or_default(),
+        ai_fill::shared_magpie_url(),
+        "http://127.0.0.1:3425".to_string(),
+    ];
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(2))
+        .build()
+        .map_err(|e| AppError::new(500, format!("HTTP client: {}", e)))?;
+    let mut tried = Vec::new();
+    for base in candidates {
+        let base = base.trim().trim_end_matches('/').to_string();
+        if base.is_empty() || tried.contains(&base) {
+            continue;
+        }
+        tried.push(base.clone());
+        let url = if base.ends_with("/v1") {
+            format!("{}/models", base)
+        } else {
+            format!("{}/v1/models", base)
+        };
+        let Ok(response) = client.get(&url).send().await else {
+            continue;
+        };
+        if !response.status().is_success() {
+            continue;
+        }
+        let Ok(payload) = response.json::<Json>().await else {
+            continue;
+        };
+        let models: Vec<String> = payload
+            .get("data")
+            .and_then(Json::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.get("id").and_then(Json::as_str).map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if models.is_empty() {
+            continue;
+        }
+        let default_model = if models.iter().any(|m| m == "auto/deepseek-v4.1-flash") {
+            "auto/deepseek-v4.1-flash".to_string()
+        } else {
+            models[0].clone()
+        };
+        return Ok(AxJson(json!({
+            "reachable": true,
+            "base_url": base,
+            "models": models,
+            "default_model": default_model,
+            "tried": tried,
+        })));
+    }
+    Ok(AxJson(json!({
+        "reachable": false,
+        "base_url": "",
+        "models": [],
+        "default_model": "",
+        "tried": tried,
+    })))
 }
 
 /// GET /api/related —— 关联项目(联邦)发现。

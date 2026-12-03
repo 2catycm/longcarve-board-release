@@ -2322,6 +2322,19 @@ function DocsView({ notify }) {
   )
 }
 
+function PluginSurface({ surface }) {
+  if (!surface) return null
+  return (
+    <div className="plugin-surface">
+      <iframe
+        src={surface.ui_url}
+        title={`${surface.title || surface.id} 插件`}
+        loading="lazy"
+      />
+    </div>
+  )
+}
+
 export default function App() {
   const [ws, setWs] = useState({
     name: 'local',
@@ -2329,21 +2342,43 @@ export default function App() {
     readOnly: false,
     title: '',
   })
-  // 最小 hash 深链: #/review 直落审稿工作台,#/papers 直落论文预览;锚点/query 参数由模块解析
+  // 最小 hash 深链: #/review 直落审稿工作台,#/papers 直落论文预览;#/plugin/<id> 直落插件 UI。
   const [view, setView] = useState(() => {
     if (location.hash.startsWith('#/review')) return 'review'
     if (location.hash.startsWith('#/papers')) return 'papers'
     if (location.hash.startsWith('#/search')) return 'search'
     if (location.hash.startsWith('#/plugins')) return 'plugins'
+    const plugin = location.hash.match(/^#\/plugin\/([a-z0-9-]+)/)
+    if (plugin) return `plugin:${plugin[1]}`
     return 'board'
   })
+  const [pluginSurfaces, setPluginSurfaces] = useState([])
+  const refreshSurfaces = useCallback(() => {
+    api.pluginSurfaces()
+      .then((r) => setPluginSurfaces(Array.isArray(r?.surfaces) ? r.surfaces : []))
+      .catch(() => setPluginSurfaces([]))
+  }, [])
+  useEffect(() => {
+    refreshSurfaces()
+  }, [ws.name, refreshSurfaces])
+  const navViews = useMemo(() => {
+    const known = new Set(NAV_VIEWS.map(([key]) => key))
+    const extra = pluginSurfaces
+      .filter((surface) => surface?.id && !known.has(`plugin:${surface.id}`))
+      .map((surface) => [`plugin:${surface.id}`, surface.nav?.label || surface.title || surface.id, surface.nav?.en || 'Plugin'])
+    return [...NAV_VIEWS, ...extra]
+  }, [pluginSurfaces])
   useEffect(() => {
     const onHash = () => {
       if (location.hash.startsWith('#/review')) setView('review')
       else if (location.hash.startsWith('#/papers')) setView('papers')
       else if (location.hash.startsWith('#/search')) setView('search')
       else if (location.hash.startsWith('#/plugins')) setView('plugins')
-      else setView((current) => (current === 'papers' || current === 'search' || current === 'plugins' ? 'board' : current))
+      else {
+        const plugin = location.hash.match(/^#\/plugin\/([a-z0-9-]+)/)
+        if (plugin) setView(`plugin:${plugin[1]}`)
+        else setView((current) => (current === 'papers' || current === 'search' || current === 'plugins' || String(current).startsWith('plugin:') ? 'board' : current))
+      }
     }
     window.addEventListener('hashchange', onHash)
     return () => window.removeEventListener('hashchange', onHash)
@@ -2352,7 +2387,8 @@ export default function App() {
     if (next === 'papers') history.replaceState(null, '', '#/papers')
     else if (next === 'search') history.replaceState(null, '', '#/search')
     else if (next === 'plugins') history.replaceState(null, '', '#/plugins')
-    else if (location.hash.startsWith('#/papers') || location.hash.startsWith('#/search') || location.hash.startsWith('#/plugins')) {
+    else if (String(next).startsWith('plugin:')) history.replaceState(null, '', `#/plugin/${String(next).slice(7)}`)
+    else if (location.hash.startsWith('#/papers') || location.hash.startsWith('#/search') || location.hash.startsWith('#/plugins') || location.hash.startsWith('#/plugin/')) {
       history.replaceState(null, '', `${location.pathname}${location.search}`)
     }
     setView(next)
@@ -2937,7 +2973,7 @@ export default function App() {
           </span>
         </div>
         <nav className="nav">
-          {NAV_VIEWS.map(([k, label, en]) => (
+          {navViews.map(([k, label, en]) => (
             <button
               key={k}
               className={`nav-tab ${view === k ? 'active' : ''}`}
@@ -2948,7 +2984,7 @@ export default function App() {
           ))}
         </nav>
         {/* 审稿视图自带目标横幅与进度,隐藏看板专属状态控件,让 rebuttal 目标占据首屏 */}
-        {view !== 'review' && view !== 'plugins' && (<>
+        {view !== 'review' && view !== 'plugins' && !String(view).startsWith('plugin:') && (<>
         <button
           className={`dev-toggle ${showDev ? 'on' : ''}`}
           title={NEED_HINT.dev}
@@ -3053,7 +3089,7 @@ export default function App() {
       )}
 
       {/* 审稿视图的目标横幅已含截止日期与阶段目标,不再重复渲染全局时间线面板 */}
-      {view !== 'review' && <TimelineStrip timeline={timeline} />}
+      {view !== 'review' && !String(view).startsWith('plugin:') && <TimelineStrip timeline={timeline} />}
 
       <FocusPanel onOpen={setOpenId} notify={notify} refresh={refresh} byId={byId} onReject={setRejectId} pomoEpoch={pomoEpoch} hidden={view !== 'pomodoro'} onToggleDone={toggle} pickFrom={scoped} />
 
@@ -3067,6 +3103,9 @@ export default function App() {
 
       {view === 'papers' && <PapersWorkspace />}
       {view === 'plugins' && <PluginStore />}
+      {String(view).startsWith('plugin:') && (
+        <PluginSurface surface={pluginSurfaces.find((surface) => `plugin:${surface.id}` === view)} />
+      )}
 
       {view === 'review' && (
         <ReviewWorkspace initialFilter={reviewFilter}

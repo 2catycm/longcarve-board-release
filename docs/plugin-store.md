@@ -32,3 +32,32 @@
 | POST | `/api/plugins/store/update` | 受控更新商店并重启 |
 
 更新失败时保留原 pin 与工作区；不要把未提交的模块改动混入更新提交。
+
+## 插件接入面（provides）
+
+已安装插件根目录的 `longcarve-plugin.json` 可以声明 `provides`。Board 不读取插件代码，
+只按这份 manifest 挂载：
+
+- `provides.ui.nav`：顶部导航项（`id` / `label` / `en` / `order`）。
+- `provides.ui.entry`：插件自带静态页，由 `/api/plugins/{id}/ui/...` 托管，iframe 挂载。
+- `provides.http.openapi`：`/api/plugins/{id}/openapi.json`，供文档页/外部调用。
+- `provides.cli` / `provides.python` / `provides.mcp`：在「插件」页的“程序化接入面”展示。
+
+端点：
+
+| 方法 | 路径 | 作用 |
+| --- | --- | --- |
+| GET | `/api/plugins/surfaces` | 已安装插件的导航、UI、OpenAPI、CLI/MCP 声明 |
+| GET | `/api/plugins/{id}/ui/{path}` | 只读托管插件 `ui/` 目录，禁止路径逃逸 |
+| GET | `/api/plugins/{id}/openapi.json` | 返回插件自带 OpenAPI |
+
+新增插件只需写 manifest、放 `ui/index.html`、提供 CLI/HTTP/MCP 中至少一个入口，再在
+catalog 里 pin commit；Board 不需要为新插件改 `NAV_VIEWS`。
+
+## AI 配置
+
+`/api/ai-config` 现在优先读项目统一的 `config/ai.json` + `config/ai.secret.json`
+（LongCarve AI 插件），旧 `revision_plan/.board_ai_config.json` 仅作兼容后备。
+`/api/ai-config/discover` 探测 Magpie（默认 `127.0.0.1:3425`）。看板的 AI commit
+默认 Agent 由 `config/ai.json` 的 `agent.default` 决定，支持 `claude` / `codex`，
+`BOARD_AI_AGENT_BIN` 仍可覆盖。

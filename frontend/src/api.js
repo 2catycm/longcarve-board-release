@@ -96,9 +96,12 @@ export function makeApi(base = '') {
   board: () => get('/api/board'),
   // 关联项目(联邦)发现: 本仓 BOARD.md 的 related + 对方运行时清单探活。
   related: () => get('/api/related'),
-  // AI 模型配置(设置界面): 读回显(key 脱敏),写落 .board_ai_config.json。
+  // AI 模型配置(设置界面): 读回显(key 脱敏),写 config/ai.json + config/ai.secret.json。
   aiConfig: () => get('/api/ai-config'),
   saveAiConfig: (body) => request('PUT', '/api/ai-config', body, { base }),
+  discoverAiConfig: () => post('/api/ai-config/discover', undefined, { label: '探测 Magpie' }),
+  // 插件接入面: 已安装插件通过 longcarve-plugin.json 声明的导航/UI/OpenAPI。
+  pluginSurfaces: () => get('/api/plugins/surfaces'),
   // 论文产物 PDF: 列表(读 BOARD.md papers:)。文件内容走 /api/papers/file?path=。
   papers: () => get('/api/papers'),
   // id 冲突自动修复: {id, keep?, renumber?}。保留一张,其余重编号到新号。

@@ -1,9 +1,19 @@
 //! Board transport for the host's LongCarve plugin catalog.
 use crate::handlers::AppError;
-use axum::{Json, extract::{Path, Query}, http::HeaderMap};
+use axum::{
+    Json,
+    body::Body,
+    extract::{Path, Query},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+};
 use serde::Deserialize;
 use serde_json::Value;
-use std::{process::Stdio, time::Duration};
+use std::{
+    path::{Component, Path as FsPath, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 use tokio::{io::AsyncWriteExt, process::Command};
 
 async fn invoke(args: &[&str], input: Option<&str>) -> Result<Json<Value>, AppError> {
@@ -128,6 +138,205 @@ fn valid_id(id: &str) -> bool {
         && id.len() <= 63
         && id.as_bytes()[0].is_ascii_lowercase()
         && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Catalog entries that are actually checked out.  A plugin may be listed but
+/// not installed yet; surfaces only expose installed plugins.
+fn catalog_plugins(root: &FsPath) -> Vec<(String, String, String)> {
+    let text = match std::fs::read_to_string(root.join("plugins/catalog.json")) {
+        Ok(text) => text,
+        Err(_) => return Vec::new(),
+    };
+    let doc: Value = match serde_json::from_str(&text) {
+        Ok(doc) => doc,
+        Err(_) => return Vec::new(),
+    };
+    doc.get("plugins")
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    let id = entry.get("id").and_then(Value::as_str)?.to_string();
+                    let path = entry.get("path").and_then(Value::as_str)?.to_string();
+                    let title = entry
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&id)
+                        .to_string();
+                    Some((id, path, title))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn plugin_manifest(root: &FsPath, path: &str) -> Option<Value> {
+    let text = std::fs::read_to_string(root.join(path).join("longcarve-plugin.json")).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Surfaces are the contract between an installed plugin and the Board UI.
+/// A plugin opts in with `provides.ui.nav`; no Board code change is needed for
+/// a new navigation item, static UI entry, or OpenAPI document.
+fn collect_surfaces(root: &FsPath) -> Vec<Value> {
+    let mut surfaces: Vec<Value> = catalog_plugins(root)
+        .into_iter()
+        .filter_map(|(id, path, fallback_title)| {
+            if !valid_id(&id) {
+                return None;
+            }
+            let plugin_dir = root.join(&path);
+            if !plugin_dir.is_dir() {
+                return None;
+            }
+            let manifest = plugin_manifest(root, &path)?;
+            let nav = manifest.pointer("/provides/ui/nav")?;
+            let label = nav.get("label").and_then(Value::as_str).unwrap_or(&fallback_title);
+            let en = nav.get("en").and_then(Value::as_str).unwrap_or(label);
+            let nav_id = nav.get("id").and_then(Value::as_str).unwrap_or(&id);
+            let order = nav.get("order").and_then(Value::as_i64).unwrap_or(1000);
+            let entry = manifest
+                .pointer("/provides/ui/entry")
+                .and_then(Value::as_str)
+                .unwrap_or("ui/index.html");
+            let ui_rel = entry.strip_prefix("ui/").unwrap_or(entry);
+            let openapi = manifest
+                .pointer("/provides/http/openapi")
+                .and_then(Value::as_str)
+                .map(|_| format!("/api/plugins/{}/openapi.json", id));
+            let summary = manifest
+                .get("summary")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            Some(serde_json::json!({
+                "id": id,
+                "title": manifest.get("title").and_then(Value::as_str).unwrap_or(&fallback_title),
+                "summary": summary,
+                "nav": { "id": nav_id, "label": label, "en": en, "order": order },
+                "ui_url": format!("/api/plugins/{}/ui/{}", id, ui_rel),
+                "openapi_url": openapi,
+                "cli": manifest.pointer("/provides/cli").cloned().unwrap_or_else(|| serde_json::json!([])),
+                "python": manifest.pointer("/provides/python").cloned().unwrap_or(Value::Null),
+                "mcp": manifest.pointer("/provides/mcp").cloned().unwrap_or(Value::Null),
+                "http": manifest.pointer("/provides/http").cloned().unwrap_or(Value::Null),
+            }))
+        })
+        .collect();
+    surfaces.sort_by_key(|surface| {
+        surface
+            .pointer("/nav/order")
+            .and_then(Value::as_i64)
+            .unwrap_or(1000)
+    });
+    surfaces
+}
+
+pub async fn surfaces() -> Json<Value> {
+    Json(serde_json::json!({ "surfaces": collect_surfaces(&crate::repo_root()) }))
+}
+
+fn installed_plugin_dir(root: &FsPath, id: &str) -> Result<PathBuf, AppError> {
+    if !valid_id(id) {
+        return Err(AppError::new(400, "Invalid plugin ID."));
+    }
+    let path = catalog_plugins(root)
+        .into_iter()
+        .find(|(candidate, _, _)| candidate == id)
+        .map(|(_, path, _)| path)
+        .ok_or_else(|| AppError::new(404, "Plugin is not in the catalog."))?;
+    let dir = root.join(path);
+    let canonical = std::fs::canonicalize(&dir)
+        .map_err(|_| AppError::new(404, "Plugin is not installed."))?;
+    let canonical_root = std::fs::canonicalize(root)
+        .map_err(|_| AppError::new(500, "Repository root is unavailable."))?;
+    if !canonical.starts_with(&canonical_root) {
+        return Err(AppError::new(403, "Plugin path escapes the repository."));
+    }
+    Ok(canonical)
+}
+
+fn content_type(path: &FsPath) -> &'static str {
+    match path.extension().and_then(|ext| ext.to_str()).unwrap_or("") {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        _ => "application/octet-stream",
+    }
+}
+
+/// `GET /api/plugins/{id}/ui/{*path}` serves only files inside the installed
+/// plugin's `ui/` directory.  The plugin owns the page; Board owns the nav and
+/// the same-origin API proxy.
+pub async fn ui(Path((id, path)): Path<(String, String)>) -> Result<Response, AppError> {
+    let root = crate::repo_root();
+    let plugin_dir = installed_plugin_dir(&root, &id)?;
+    let relative = FsPath::new(&path);
+    if relative.components().any(|component| {
+        matches!(component, Component::ParentDir | Component::RootDir | Component::Prefix(_))
+    }) {
+        return Err(AppError::new(400, "Invalid plugin UI path."));
+    }
+    let ui_root = plugin_dir.join("ui");
+    let target = ui_root.join(relative);
+    let canonical = std::fs::canonicalize(&target)
+        .map_err(|_| AppError::new(404, "Plugin UI file not found."))?;
+    let canonical_ui = std::fs::canonicalize(&ui_root)
+        .map_err(|_| AppError::new(404, "Plugin has no UI directory."))?;
+    if !canonical.starts_with(&canonical_ui) {
+        return Err(AppError::new(403, "Plugin UI path escapes its UI directory."));
+    }
+    let bytes = tokio::fs::read(&canonical)
+        .await
+        .map_err(|_| AppError::new(404, "Plugin UI file not found."))?;
+    let content_type = content_type(&canonical);
+    Ok((
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, content_type), (header::CACHE_CONTROL, "no-store")],
+        Body::from(bytes),
+    )
+        .into_response())
+}
+
+/// `GET /api/plugins/{id}/openapi.json` returns the spec shipped by the
+/// plugin.  This is what makes the Board's API docs plugin-aware: a new plugin
+/// drops its OpenAPI file and the docs entry appears without a host release.
+pub async fn openapi(Path(id): Path<String>) -> Result<Response, AppError> {
+    let root = crate::repo_root();
+    let plugin_dir = installed_plugin_dir(&root, &id)?;
+    let plugin_path = catalog_plugins(&root)
+        .into_iter()
+        .find(|(candidate, _, _)| candidate == &id)
+        .map(|(_, path, _)| path)
+        .ok_or_else(|| AppError::new(404, "Plugin is not in the catalog."))?;
+    let manifest = plugin_manifest(&root, &plugin_path)
+        .ok_or_else(|| AppError::new(404, "Plugin has no manifest."))?;
+    let spec = manifest
+        .pointer("/provides/http/openapi")
+        .and_then(Value::as_str)
+        .ok_or_else(|| AppError::new(404, "Plugin has no OpenAPI document."))?;
+    let target = plugin_dir.join(spec);
+    let canonical = std::fs::canonicalize(&target)
+        .map_err(|_| AppError::new(404, "OpenAPI document not found."))?;
+    if !canonical.starts_with(&plugin_dir) {
+        return Err(AppError::new(403, "OpenAPI path escapes the plugin."));
+    }
+    let bytes = tokio::fs::read(&canonical)
+        .await
+        .map_err(|_| AppError::new(404, "OpenAPI document not found."))?;
+    Ok((
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+        Body::from(bytes),
+    )
+        .into_response())
 }
 
 pub async fn plan(Path(id): Path<String>) -> Result<Json<Value>, AppError> {
@@ -332,6 +541,30 @@ mod tests {
         headers.insert("host", host.parse().unwrap());
         headers.insert("origin", origin.parse().unwrap());
         headers
+    }
+
+    #[test]
+    fn surfaces_are_generated_from_plugin_manifest() {
+        let root = std::env::temp_dir().join(format!("lc-board-surfaces-{}", std::process::id()));
+        let plugin = root.join("longcarve/plugins/demo");
+        std::fs::create_dir_all(plugin.join("ui")).unwrap();
+        std::fs::create_dir_all(root.join("plugins")).unwrap();
+        std::fs::write(
+            root.join("plugins/catalog.json"),
+            r#"{"plugins":[{"id":"demo","path":"longcarve/plugins/demo","title":"Demo"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            plugin.join("longcarve-plugin.json"),
+            r#"{"schema_version":1,"id":"demo","title":"Demo","summary":"d","provides":{"ui":{"entry":"ui/index.html","nav":{"id":"demo","label":"演示","en":"Demo","order":9}},"cli":["demo"],"http":{"openapi":"openapi.json"}}}"#,
+        )
+        .unwrap();
+        let surfaces = collect_surfaces(&root);
+        assert_eq!(surfaces.len(), 1);
+        assert_eq!(surfaces[0]["nav"]["label"], "演示");
+        assert_eq!(surfaces[0]["ui_url"], "/api/plugins/demo/ui/index.html");
+        assert_eq!(surfaces[0]["openapi_url"], "/api/plugins/demo/openapi.json");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

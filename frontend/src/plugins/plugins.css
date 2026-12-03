@@ -635,3 +635,16 @@ ul.plugin-notice { padding-left: 1.75rem; }
   .plugin-plan-steps li { grid-template-columns: auto 1fr; }
   .plugin-plan-steps code { grid-column: 1 / -1; grid-row: 2; }
 }
+
+/* 插件接入面：已安装插件声明的 UI / OpenAPI / CLI / MCP */
+.plugin-surfaces { margin: 6px 0 18px; padding: 16px 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper-deep); }
+.plugin-surfaces-heading h3 { margin: 0 0 4px; font-size: 14px; }
+.plugin-surfaces-heading p { margin: 0; color: var(--ink-soft); font-size: 12.5px; }
+.plugin-surface-list { list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; margin: 12px 0 0; padding: 0; }
+.plugin-surface-card { padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
+.plugin-surface-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 5px; }
+.plugin-surface-card p { margin: 0 0 9px; color: var(--ink-soft); font-size: 12.5px; line-height: 1.5; }
+.plugin-surface-links { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; font-size: 12px; }
+.plugin-surface-links a { color: var(--accent); text-decoration: none; }
+.plugin-surface-links a:hover { text-decoration: underline; }
+.plugin-surface-links code { font-size: 11px; color: var(--ink-soft); background: var(--paper-deep); border: 1px solid var(--line); border-radius: 5px; padding: 2px 5px; }

@@ -1669,3 +1669,7 @@ button.fold-all { font-family: var(--serif); font-size: 12px; padding: 4px 10px;
 .kb-st-valid { color: var(--green); }
 .kb-st-drafting { color: var(--amber); }
 .kb-st-stale { color: var(--red); }
+
+/* ── 插件接入面：插件自带 UI 以 iframe 挂载，导航由 longcarve-plugin.json 声明 ── */
+.plugin-surface { flex: 1; min-height: 0; padding: 18px 22px 28px; }
+.plugin-surface iframe { width: 100%; min-height: calc(100vh - 150px); border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }

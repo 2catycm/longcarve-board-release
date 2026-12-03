@@ -459,6 +459,48 @@ function matchesStatus(plugin, filter) {
   return true
 }
 
+// 已安装插件声明的接入面：Board 自动合并导航、托管静态 UI，并暴露 OpenAPI。
+// 新插件只要在 longcarve-plugin.json 里写 provides，就会出现在这里和顶部导航。
+function PluginSurfaces() {
+  const surfaces = useQuery({
+    queryKey: ['plugins', 'surfaces'],
+    queryFn: () => request('GET', '/api/plugins/surfaces'),
+    retry: false,
+    staleTime: 30_000,
+  })
+  const items = surfaces.data?.surfaces || []
+  if (!items.length) return null
+  return (
+    <section className="plugin-surfaces" aria-labelledby="plugin-surfaces-title">
+      <div className="plugin-surfaces-heading">
+        <div>
+          <h3 id="plugin-surfaces-title">程序化接入面</h3>
+          <p>这些入口由插件自己的 <code>longcarve-plugin.json</code> 声明；导航和 UI 由 Board 自动挂载。</p>
+        </div>
+      </div>
+      <ul className="plugin-surface-list">
+        {items.map((surface) => (
+          <li className="plugin-surface-card" key={surface.id}>
+            <div className="plugin-surface-title">
+              <strong>{surface.title || surface.id}</strong>
+              <Status kind="official">已接入</Status>
+            </div>
+            <p>{surface.summary || '插件未提供简介。'}</p>
+            <div className="plugin-surface-links">
+              <a href={`#/plugin/${surface.id}`}>打开 UI</a>
+              {surface.openapi_url && <a href={surface.openapi_url} target="_blank" rel="noopener noreferrer">OpenAPI</a>}
+              {surface.http?.default_port && <code>HTTP :{surface.http.default_port}</code>}
+              {surface.cli?.length > 0 && <code>CLI {surface.cli.join(', ')}</code>}
+              {surface.mcp?.transport && <code>MCP {surface.mcp.transport}</code>}
+              {surface.python && <code>Python {surface.python}</code>}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
+
 export default function PluginStore() {
   const client = useQueryClient()
   const [tab, setTab] = useState('official')
@@ -625,6 +667,7 @@ export default function PluginStore() {
           </div>
         )}
       </div>
+      {!community && <PluginSurfaces />}
       <form className="plugin-search" onSubmit={community ? submitSearch : (event) => event.preventDefault()}>
         <label className="plugin-search-input">
           <Icon name="search" size={18} />
