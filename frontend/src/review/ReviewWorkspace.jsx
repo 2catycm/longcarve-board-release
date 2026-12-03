@@ -1302,7 +1302,40 @@ export default function ReviewWorkspace({ initialFilter = null, onJumpCard = nul
 
   /* ---------------- 渲染 ---------------- */
 
-  // meta 没挂载: 友好空态,不崩
+  // meta 没挂载: 引导初始化,而不是把后端路径当成 404 报错甩给用户。
+  const initMeta = async () => {
+    try {
+      const res = await fetch('/api/review/meta/init', { method: 'POST' })
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`)
+      await metaQuery.refetch()
+      notify('审稿数据目录已初始化，可以开始记录审稿意见了')
+    } catch (error) {
+      notify(`初始化失败：${error.message}`)
+    }
+  }
+
+  if (meta && meta.mounted === false) {
+    return (
+      <div className="rv-root" data-skin={skin}>
+        <div className="rv-main rv-empty-module">
+          <h1>审稿工作台</h1>
+          <div className="rv-panel rv-empty">
+            <p>这个项目还没有审稿数据。先建立空的审稿档案，再记录审稿人意见或委员会反馈。</p>
+            <p className="rv-muted">
+              数据位置：<code>{meta.path}</code>（属于项目数据区，可以直接用 Git 管理）
+            </p>
+            <div className="rv-empty-actions">
+              <button className="rv-primary" type="button" onClick={initMeta}>初始化审稿模块</button>
+              <span className="rv-muted">不会生成任何虚构的审稿人或意见。</span>
+            </div>
+          </div>
+        </div>
+        {toast && <div className="rv-toast" role="status">{toast}</div>}
+      </div>
+    )
+  }
+
   if (metaQuery.isError && !meta) {
     return (
       <div className="rv-root" data-skin={skin}>

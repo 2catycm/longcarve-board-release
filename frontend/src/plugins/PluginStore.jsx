@@ -424,9 +424,7 @@ function PluginDetails({ plugin, mode, installUrl, close, onInstalled, onUpdated
                 {!mode && plan.data && <p role="status">正在核对安装权限…</p>}
                 {mode === 'read-only' && plan.data && (
                   <p className="plugin-notice">
-                    安装请在{trustedUrl
-                      ? <a href={trustedUrl}>可信看板</a>
-                      : '项目所在设备的可信看板'}打开此插件。
+                    这个看板启用了密码模式，登录后即可安装。{trustedUrl ? <>也可以打开<a href={trustedUrl}>本机可信看板</a>。</> : '也可以在本机/可信 HTTPS 来源直接操作。'}
                   </p>
                 )}
                 {install.isError && <p className="plugin-notice plugin-notice-error" role="alert">{install.error.message}</p>}
@@ -511,6 +509,8 @@ export default function PluginStore() {
   const [source, setSource] = useState('all')
   const [selected, setSelected] = useState(null)
   const [notice, setNotice] = useState('')
+  const [loginPassword, setLoginPassword] = useState('')
+  const [loginError, setLoginError] = useState('')
   const catalog = useQuery({
     queryKey: catalogKey,
     queryFn: () => request('GET', '/api/plugins'),
@@ -549,6 +549,23 @@ export default function PluginStore() {
     onSuccess: (result) => {
       client.setQueryData(catalogKey, result)
       setNotice('插件目录已刷新。')
+    },
+  })
+  const login = useMutation({
+    mutationFn: () => request('POST', '/api/auth/login', { password: loginPassword }),
+    onSuccess: async () => {
+      setLoginError('')
+      setLoginPassword('')
+      await session.refetch()
+      setNotice('已登录，本浏览器会记住这次会话。')
+    },
+    onError: (error) => setLoginError(error.message),
+  })
+  const logout = useMutation({
+    mutationFn: () => request('POST', '/api/auth/logout'),
+    onSuccess: async () => {
+      await session.refetch()
+      setNotice('已退出登录。')
     },
   })
   useEffect(() => {
@@ -629,6 +646,32 @@ export default function PluginStore() {
           </div>
         )}
       </header>
+      {session.data?.auth_mode === 'password' && (
+        <div className="plugin-authbar" role="region" aria-label="看板登录">
+          {session.data.authenticated ? (
+            <>
+              <span>已登录；这个浏览器会记住 30 天。</span>
+              <button className="plugin-button" type="button" onClick={() => logout.mutate()} disabled={logout.isPending}>退出登录</button>
+            </>
+          ) : (
+            <form onSubmit={(event) => { event.preventDefault(); login.mutate() }}>
+              <span>这个看板启用了密码保护。</span>
+              <input
+                type="password"
+                value={loginPassword}
+                onChange={(event) => setLoginPassword(event.target.value)}
+                placeholder="看板密码"
+                autoComplete="current-password"
+                required
+              />
+              <button className="plugin-button plugin-button-primary" type="submit" disabled={login.isPending}>
+                {login.isPending ? '正在登录…' : '登录'}
+              </button>
+              {loginError && <span className="plugin-authbar-error" role="alert">{loginError}</span>}
+            </form>
+          )}
+        </div>
+      )}
       {!community && storePlugin && (
         <PluginUpdate
           plugin={storePlugin}

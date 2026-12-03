@@ -10,7 +10,9 @@
 mod ai_commit;
 mod ai_fill;
 mod api;
+mod auth;
 mod board;
+mod core;
 mod doctor;
 mod focus;
 mod handlers;
@@ -141,6 +143,9 @@ async fn main() {
     }
 
     let app = Router::new()
+        .route("/api/auth/session", get(auth::status))
+        .route("/api/auth/login", post(auth::login))
+        .route("/api/auth/logout", post(auth::logout))
         .route("/api/review/workspace", get(review::workspace))
         .route("/api/review/comments", post(review::comment))
         .route(
@@ -153,6 +158,7 @@ async fn main() {
         )
         .route("/api/review/import", post(review::import))
         .route("/api/review/meta", get(review::meta))
+        .route("/api/review/meta/init", post(review::init_meta))
         .route("/api/review/translate", post(review::translate))
         .route(
             "/api/issues",
@@ -233,6 +239,11 @@ async fn main() {
         .route("/api/plugins/update", post(plugins::update))
         .route("/api/papers", get(papers::list))
         .route("/api/papers/file", get(papers::file))
+        // Core 插件：变体发现、编译环境体检、受控编译。
+        .route("/api/core/variants", get(core::variants))
+        .route("/api/core/doctor", get(core::doctor))
+        .route("/api/core/build", post(core::build))
+        .route("/api/core/build/{id}", get(core::build_status))
         .route("/api/groups", get(handlers::groups))
         .route("/api/stats", get(handlers::stats))
         // 图表交叉引用: label -> 编号(读 output/label_numbers.json,供前端渲染)

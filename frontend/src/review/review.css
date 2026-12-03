@@ -348,6 +348,8 @@
 }
 .rv-empty-module { padding-top: 60px; }
 .rv-empty-module h1 { font-size: 22px; margin-bottom: 18px; }
+.rv-empty-actions { display: flex; align-items: center; justify-content: center; gap: 12px; margin-top: 18px; flex-wrap: wrap; }
+.rv-empty-actions .rv-primary { padding: 8px 18px; border-radius: 8px; border: 1px solid var(--rv-accent, #7c5cff); background: var(--rv-accent, #7c5cff); color: #fff; cursor: pointer; }
 .rv-muted { color: var(--rv-muted); }
 
 /* ---------------- 响应式 ---------------- */

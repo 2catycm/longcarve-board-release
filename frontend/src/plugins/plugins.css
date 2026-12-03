@@ -35,6 +35,30 @@
 
 .plugin-store-actions { display: flex; flex-wrap: wrap; gap: .45rem; }
 
+.plugin-authbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .6rem .9rem;
+  margin: 0 0 1rem;
+  padding: .65rem .85rem;
+  border: 1px solid color-mix(in srgb, var(--accent, #7c5cff) 30%, transparent);
+  border-radius: .65rem;
+  background: color-mix(in srgb, var(--accent, #7c5cff) 6%, transparent);
+  font-size: .85rem;
+}
+
+.plugin-authbar form { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.plugin-authbar input {
+  min-width: 11rem;
+  padding: .38rem .55rem;
+  border: 1px solid var(--line, #d8d3e6);
+  border-radius: .45rem;
+  background: var(--surface, #fff);
+  color: inherit;
+}
+.plugin-authbar-error { color: #b3261e; }
+
 /* ---------------- buttons ---------------- */
 
 .plugin-button,

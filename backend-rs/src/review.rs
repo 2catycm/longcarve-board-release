@@ -178,17 +178,77 @@ pub async fn import(State(state): State<Arc<AppState>>, Json(doc): Json<Value>) 
     Ok(Json(json!({"ok":true,"imported":imported})))
 }
 
+/// 审稿模块的 meta 数据文件。默认落在项目的数据区
+/// `project_history/reviews/review_meta.json`；旧项目若已有
+/// `iclr2027_review_meta.json` 则继续读旧文件，避免迁移时丢数据。
+pub fn meta_path() -> std::path::PathBuf {
+    if let Ok(path) = std::env::var("REVIEW_META_FILE") {
+        if !path.trim().is_empty() {
+            return std::path::PathBuf::from(path);
+        }
+    }
+    let root = crate::repo_root();
+    let legacy = root.join("project_history/reviews/iclr2027_review_meta.json");
+    if legacy.is_file() {
+        return legacy;
+    }
+    root.join("project_history/reviews/review_meta.json")
+}
+
 /// 论文侧审稿原文与元数据(审稿人/评分/双语原文/主题)。
-/// 挂载点可配置:默认读宿主仓 project_history/reviews/iclr2027_review_meta.json,
-/// 其它项目用 REVIEW_META_FILE 指向自己的 meta JSON 即可挂载审稿模块。
-/// 与 /api/labels 同一范式:每次请求重读文件,磁盘改动即时可见。
+///
+/// 未挂载时返回 `mounted: false` 而不是 404：看板可以把它渲染成
+/// 「初始化审稿模块」的引导页，而不是把后端路径当成报错甩给用户。
+/// 与 /api/labels 同一范式：每次请求重读文件，磁盘改动即时可见。
 pub async fn meta() -> Result<Json<Value>> {
-    let path = std::env::var("REVIEW_META_FILE").map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| crate::repo_root().join("project_history/reviews/iclr2027_review_meta.json"));
-    let raw = std::fs::read_to_string(&path).map_err(|_| AppError::new(404,
-        format!("review meta not found at {} (mount the review module by placing the JSON there or setting REVIEW_META_FILE)", path.display())))?;
-    let value: Value = serde_json::from_str(&raw).map_err(|e| AppError::new(500, format!("invalid review meta JSON: {e}")))?;
+    let path = meta_path();
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(_) => {
+            return Ok(Json(json!({
+                "mounted": false,
+                "path": path,
+                "reviewers": [],
+                "topics": [],
+                "items": [],
+                "links": [],
+                "meta": {},
+            })))
+        }
+    };
+    let value: Value = serde_json::from_str(&raw)
+        .map_err(|e| AppError::new(500, format!("invalid review meta JSON: {e}")))?;
     Ok(Json(value))
+}
+
+/// 初始化一份空的审稿 meta。只建立结构与存储位置，不伪造审稿人或意见。
+pub async fn init_meta() -> Result<Json<Value>> {
+    let path = meta_path();
+    if path.exists() {
+        return Ok(Json(json!({"ok": true, "created": false, "path": path})));
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| AppError::new(500, format!("create review data dir failed: {e}")))?;
+    }
+    let skeleton = json!({
+        "mounted": true,
+        "meta": {
+            "venue": "",
+            "submission": "",
+            "title": "",
+            "url": "",
+            "pulled": ""
+        },
+        "reviewers": [],
+        "topics": [],
+        "items": [],
+        "links": []
+    });
+    let raw = serde_json::to_string_pretty(&skeleton).map_err(|e| AppError::new(500, e.to_string()))?;
+    std::fs::write(&path, format!("{raw}\n"))
+        .map_err(|e| AppError::new(500, format!("write review meta failed: {e}")))?;
+    Ok(Json(json!({"ok": true, "created": true, "path": path})))
 }
 
 // 翻译缓存独立于 OpenReview 原始快照。key = 原文 SHA-256，原文变化会自动得到新 key。

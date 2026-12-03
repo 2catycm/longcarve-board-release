@@ -47,6 +47,10 @@ export default function PapersWorkspace() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [revision, setRevision] = useState(0)
+  const [core, setCore] = useState(null)
+  const [coreError, setCoreError] = useState('')
+  const [job, setJob] = useState(null)
+  const [building, setBuilding] = useState('')
   const [viewerHeight, setViewerHeight] = useState(() => {
     const saved = Number(localStorage.getItem(HEIGHT_KEY))
     return saved >= 360 && saved <= 1400 ? saved : 760
@@ -73,6 +77,38 @@ export default function PapersWorkspace() {
   }, [])
 
   useEffect(() => { load() }, [load])
+
+  const loadCore = useCallback(async () => {
+    setCoreError('')
+    try {
+      const result = await request('GET', '/api/core/variants')
+      setCore(result)
+    } catch (cause) {
+      setCoreError(cause.message)
+    }
+  }, [])
+
+  useEffect(() => { loadCore() }, [loadCore])
+
+  const startBuild = async (variant, target) => {
+    setBuilding(`${variant}:${target}`)
+    setJob({ status: 'running', log: `正在启动 ${variant} → ${target}…\n`, variant, target })
+    try {
+      const started = await request('POST', '/api/core/build', { variant, target })
+      let current = started
+      while (current && current.status === 'running') {
+        await new Promise((resolve) => setTimeout(resolve, 1500))
+        current = await request('GET', `/api/core/build/${started.id}`)
+        setJob(current)
+      }
+      await load()
+      setRevision((value) => value + 1)
+    } catch (cause) {
+      setJob({ status: 'failed', log: String(cause.message), variant, target })
+    } finally {
+      setBuilding('')
+    }
+  }
 
   const papers = useMemo(() => data?.papers || [], [data])
   const current = papers.find((paper) => paper.path === activePath) || papers[0]
@@ -117,6 +153,53 @@ export default function PapersWorkspace() {
           </button>
         </div>
       </header>
+
+      <section className="papers-variants" aria-label="Core 变体与编译">
+        <div className="papers-variants-head">
+          <div>
+            <span className="papers-kicker">CORE · VARIANTS</span>
+            <strong>论文变体</strong>
+          </div>
+          <button type="button" onClick={loadCore}>重新识别</button>
+        </div>
+        {coreError && <p className="papers-variant-note">Core 未就绪：{coreError}</p>}
+        {!coreError && core && core.variants.length === 0 && (
+          <p className="papers-variant-note">
+            还没有 <code>variants/primary/main.tex</code>。Core 的变体目录约定是
+            <code>variants/{'{primary,others,history}'}/&lt;name&gt;/main*.tex</code>。
+          </p>
+        )}
+        {!!core?.variants?.length && (
+          <div className="papers-variant-list">
+            {core.variants.map((variant) => (
+              <article className="papers-variant" key={`${variant.zone}-${variant.id}`}>
+                <div className="papers-variant-id">
+                  <strong>{variant.id}</strong>
+                  <span>{variant.zone === 'primary' ? '主变体' : variant.zone}</span>
+                </div>
+                <code>{variant.entries.join(' · ')}</code>
+                <div className="papers-variant-actions">
+                  <button type="button" onClick={() => startBuild(variant.id, 'pdfs')} disabled={!!building}>
+                    {building === `${variant.id}:pdfs` ? '编译中…' : '编译 PDF'}
+                  </button>
+                  <button type="button" onClick={() => startBuild(variant.id, 'pngs')} disabled={!!building}>
+                    {building === `${variant.id}:pngs` ? '渲染中…' : '导出 PNG'}
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+        {job && (
+          <div className={`papers-buildjob is-${job.status}`}>
+            <div className="papers-buildjob-head">
+              <span>{job.status === 'running' ? '正在编译' : job.status === 'ok' ? '编译完成' : '编译失败'}</span>
+              <button type="button" onClick={() => setJob(null)}>收起</button>
+            </div>
+            <pre>{job.log || '等待编译器输出…'}</pre>
+          </div>
+        )}
+      </section>
 
       {error && (
         <div className="papers-error" role="alert">

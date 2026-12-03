@@ -56,56 +56,14 @@ async fn run(script: &str, args: &[&str], input: Option<&str>) -> Result<Json<Va
     Ok(Json(payload))
 }
 
-fn loopback_host(host: &str) -> bool {
-    host.parse::<std::net::SocketAddr>().is_ok_and(|addr| addr.ip().is_loopback())
-        || host == "localhost"
-        || host.strip_prefix("localhost:").is_some_and(|port| port.parse::<u16>().is_ok())
-        || matches!(host, "127.0.0.1" | "[::1]")
-}
-
-fn host(headers: &HeaderMap) -> &str {
-    headers.get("host").and_then(|value| value.to_str().ok()).unwrap_or_default()
-}
-
-fn https_host(host: &str) -> bool {
-    std::env::var("LONGCARVE_PLUGIN_WEB_ORIGIN")
-        .is_ok_and(|trusted| trusted == format!("https://{host}"))
-}
-
-fn trusted_origin(headers: &HeaderMap) -> bool {
-    let Some(origin) = headers.get("origin").and_then(|value| value.to_str().ok()) else {
-        return false;
-    };
-    let host = host(headers);
-    (loopback_host(host) && origin == format!("http://{host}"))
-        || (https_host(host) && origin == format!("https://{host}"))
-}
-
-fn has_local_ui_proof(headers: &HeaderMap) -> bool {
-    if !loopback_host(host(headers)) {
-        return false;
-    }
-    let Some(proof) = headers.get("x-longcarve-local-ui") else {
-        return false;
-    };
-    let Ok(secret) = std::env::var("LONGCARVE_PLUGIN_LOCAL_UI_SECRET") else {
-        return false;
-    };
-    let secret = secret.as_bytes();
-    let proof = proof.as_bytes();
-    secret.len() >= 32 && secret.len() == proof.len()
-        && secret.iter().zip(proof).fold(0u8, |diff, (a, b)| diff | (a ^ b)) == 0
-}
+use crate::auth;
 
 pub async fn session(headers: HeaderMap) -> Json<Value> {
-    let mode = if has_local_ui_proof(&headers) {
-        "local"
-    } else if loopback_host(host(&headers)) || https_host(host(&headers)) {
-        "code"
-    } else {
-        "read-only"
-    };
-    Json(serde_json::json!({ "mode": mode }))
+    Json(serde_json::json!({
+        "mode": auth::session_mode(&headers),
+        "authenticated": auth::authenticated(&headers),
+        "auth_mode": if auth::mode() == auth::Mode::Open { "open" } else { "password" },
+    }))
 }
 
 #[derive(Deserialize)]
@@ -354,25 +312,20 @@ pub struct InstallRequest {
 }
 
 pub async fn install(headers: HeaderMap, Json(request): Json<InstallRequest>) -> Result<Json<Value>, AppError> {
-    if !trusted_origin(&headers) {
-        return Err(AppError::new(403, "Install from a loopback browser or the configured HTTPS origin."));
-    }
     if !valid_id(&request.id)
         || request.plan.len() != 64
         || !request.plan.bytes().all(|b| b.is_ascii_hexdigit())
     {
         return Err(AppError::new(400, "Invalid plugin ID or plan."));
     }
-    if has_local_ui_proof(&headers) {
-        return invoke(&["install", &request.id, "--expected-plan", &request.plan], None).await;
-    }
     let token = request.token.as_deref().unwrap_or_default();
-    if token.len() != 32
-        || !token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    {
-        return Err(AppError::new(403, "Provide an installation code or open the trusted local Board."));
+    let web = auth::authorize_write(&headers, token)
+        .map_err(|(status, message)| AppError::new(status.as_u16(), message))?;
+    if web {
+        invoke(&["install", &request.id, "--web", "--expected-plan", &request.plan], Some(token)).await
+    } else {
+        invoke(&["install", &request.id, "--expected-plan", &request.plan], None).await
     }
-    invoke(&["install", &request.id, "--web", "--expected-plan", &request.plan], Some(token)).await
 }
 
 #[derive(Deserialize)]
@@ -423,21 +376,6 @@ pub struct UpdateRequest {
     plan: String,
 }
 
-fn authorize_write(headers: &HeaderMap, token: &str) -> Result<bool, AppError> {
-    if !trusted_origin(headers) {
-        return Err(AppError::new(403, "Update from a loopback browser or the configured HTTPS origin."));
-    }
-    if has_local_ui_proof(headers) {
-        return Ok(false);
-    }
-    if token.len() != 32
-        || !token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    {
-        return Err(AppError::new(403, "Provide an authorization code or open the trusted local Board."));
-    }
-    Ok(true)
-}
-
 pub async fn update(
     headers: HeaderMap,
     Json(request): Json<UpdateRequest>,
@@ -450,7 +388,8 @@ pub async fn update(
         return Err(AppError::new(400, "Invalid plugin ID, release tag or plan."));
     }
     let token = request.token.as_deref().unwrap_or_default();
-    let web = authorize_write(&headers, token)?;
+    let web = auth::authorize_write(&headers, token)
+        .map_err(|(status, message)| AppError::new(status.as_u16(), message))?;
     if web {
         invoke(
             &[
@@ -524,7 +463,8 @@ pub async fn store_update(
         return Err(AppError::new(400, "Invalid release tag or plan."));
     }
     let token = request.token.as_deref().unwrap_or_default();
-    authorize_write(&headers, token)?;
+    auth::authorize_write(&headers, token)
+        .map_err(|(status, message)| AppError::new(status.as_u16(), message))?;
     let fresh = invoke(&["plan-update", "board", "--tag", &request.tag], None).await?;
     if fresh.0.get("plan").and_then(Value::as_str) != Some(request.plan.as_str()) {
         return Err(AppError::new(409, "The store update plan changed. Review it again."));
@@ -568,10 +508,18 @@ mod tests {
     }
 
     #[test]
-    fn install_rejects_lan_and_cross_origin_requests() {
-        assert!(trusted_origin(&headers("127.0.0.1:5188", "http://127.0.0.1:5188")));
-        assert!(!trusted_origin(&headers("10.103.10.88:5196", "http://10.103.10.88:5196")));
-        assert!(!trusted_origin(&headers("127.0.0.1:5188", "http://localhost:5188")));
-        assert!(!trusted_origin(&HeaderMap::new()));
+    fn install_origin_policy_allows_lan_same_origin_only() {
+        assert!(auth::same_origin(&headers(
+            "127.0.0.1:5188",
+            "http://127.0.0.1:5188"
+        )));
+        assert!(auth::same_origin(&headers(
+            "10.103.10.88:5196",
+            "http://10.103.10.88:5196"
+        )));
+        assert!(!auth::same_origin(&headers(
+            "10.103.10.88:5196",
+            "http://10.103.10.88:5197"
+        )));
     }
 }

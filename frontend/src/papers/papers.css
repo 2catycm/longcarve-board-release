@@ -399,3 +399,42 @@
   .paper-loading-rule::after { animation: none; }
   .paper-frame { transition: none; }
 }
+
+/* Core 变体与编译任务：和 PDF 预览同一视觉层级，但不抢主稿的注意力。 */
+.papers-variants {
+  margin: 0 0 1rem;
+  padding: .85rem 1rem;
+  border: 1px solid var(--paper-line, #e2ddd0);
+  border-radius: .75rem;
+  background: var(--paper-surface, #fffdf7);
+}
+.papers-variants-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.papers-variants-head strong { display: block; font-size: 1rem; }
+.papers-variant-note { margin: .6rem 0 0; font-size: .85rem; color: var(--paper-muted, #7b7464); }
+.papers-variant-list { display: grid; gap: .5rem; margin-top: .7rem; }
+.papers-variant {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem .9rem;
+  padding: .5rem .65rem;
+  border: 1px solid var(--paper-line, #e2ddd0);
+  border-radius: .55rem;
+  background: #fff;
+}
+.papers-variant-id { display: flex; align-items: baseline; gap: .45rem; min-width: 9rem; }
+.papers-variant-id span { font-size: .72rem; text-transform: uppercase; letter-spacing: .08em; color: var(--paper-muted, #7b7464); }
+.papers-variant code { font-size: .78rem; color: var(--paper-muted, #7b7464); }
+.papers-variant-actions { display: flex; gap: .4rem; margin-left: auto; }
+.papers-buildjob {
+  margin-top: .7rem;
+  border: 1px solid var(--paper-line, #e2ddd0);
+  border-radius: .55rem;
+  background: #1e1c17;
+  color: #ece7da;
+  overflow: hidden;
+}
+.papers-buildjob.is-ok { border-color: #2f7d4f; }
+.papers-buildjob.is-failed { border-color: #b3261e; }
+.papers-buildjob-head { display: flex; justify-content: space-between; align-items: center; padding: .4rem .65rem; background: #2a271f; font-size: .78rem; }
+.papers-buildjob pre { margin: 0; padding: .6rem .7rem; max-height: 220px; overflow: auto; font-size: .75rem; line-height: 1.45; white-space: pre-wrap; }
