@@ -85,6 +85,7 @@ pub async fn plan(Path(id): Path<String>) -> Result<Json<Value>, AppError> {
 pub struct InstallRequest {
     id: String,
     token: String,
+    plan: String,
 }
 
 pub async fn install(headers: HeaderMap, Json(request): Json<InstallRequest>) -> Result<Json<Value>, AppError> {
@@ -92,12 +93,14 @@ pub async fn install(headers: HeaderMap, Json(request): Json<InstallRequest>) ->
         return Err(AppError::new(403, "Install from a loopback browser or the configured HTTPS origin."));
     }
     if !valid_id(&request.id)
+        || request.plan.len() != 64
+        || !request.plan.bytes().all(|b| b.is_ascii_hexdigit())
         || request.token.len() != 32
         || !request.token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
     {
         return Err(AppError::new(400, "Invalid plugin ID or installation code."));
     }
-    invoke(&["install", &request.id, "--web"], Some(&request.token)).await
+    invoke(&["install", &request.id, "--web", "--expected-plan", &request.plan], Some(&request.token)).await
 }
 
 #[cfg(test)]

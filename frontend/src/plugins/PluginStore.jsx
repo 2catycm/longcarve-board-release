@@ -79,7 +79,7 @@ export default function PluginStore() {
       await request('/api/plugins/install', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id, token }),
+        body: JSON.stringify({ id, token, plan: plan.revision }),
       })
       setCatalog(await request('/api/plugins'))
       setSelected(null)
