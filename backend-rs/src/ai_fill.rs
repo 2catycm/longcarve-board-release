@@ -216,6 +216,56 @@ pub fn configured_agent() -> String {
     configured
 }
 
+/// PATH plus the per-user Node/npm locations used on shared Linux hosts.
+///
+/// Board is often started from a non-login shell, so its PATH can be just
+/// `/usr/bin:/bin` even when Claude Code and Codex are installed under
+/// `~/.npm-global/bin`.  Keep the search list in one place; `ai_commit.rs`
+/// delegates here instead of maintaining a second copy.
+pub fn agent_path() -> String {
+    let mut dirs: Vec<String> = Vec::new();
+    let mut add = |value: String| {
+        if !value.is_empty() && !dirs.iter().any(|item| item == &value) {
+            dirs.push(value);
+        }
+    };
+    for dir in std::env::var("PATH").unwrap_or_default().split(':') {
+        add(dir.to_string());
+    }
+    for dir in std::env::var("LONGCARVE_AI_AGENT_PATH")
+        .unwrap_or_default()
+        .split(':')
+    {
+        add(dir.to_string());
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let home = std::path::PathBuf::from(home);
+        for relative in [
+            ".npm-global/bin",
+            ".local/bin",
+            ".bun/bin",
+            ".cargo/bin",
+            ".volta/bin",
+            ".asdf/shims",
+            "Library/pnpm",
+            ".pnpm",
+        ] {
+            add(home.join(relative).to_string_lossy().to_string());
+        }
+        for root in [home.join(".nvm/node"), home.join(".nvm/versions/node")] {
+            if let Ok(entries) = std::fs::read_dir(root) {
+                for entry in entries.flatten() {
+                    add(entry.path().join("bin").to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+    for absolute in ["/usr/local/bin", "/opt/homebrew/bin", "/snap/bin"] {
+        add(absolute.to_string());
+    }
+    dirs.join(":")
+}
+
 pub fn which_bin(bin: &str) -> Option<String> {
     if bin.contains('/') {
         return if std::path::Path::new(bin).exists() {
@@ -224,7 +274,7 @@ pub fn which_bin(bin: &str) -> Option<String> {
             None
         };
     }
-    for dir in std::env::var("PATH").unwrap_or_default().split(':') {
+    for dir in agent_path().split(':') {
         let path = std::path::Path::new(dir).join(bin);
         if path.exists() {
             return Some(path.to_string_lossy().to_string());
