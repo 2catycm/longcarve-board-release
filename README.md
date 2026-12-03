@@ -38,8 +38,11 @@
 ./board.sh build-rs   # 改了 backend-rs/src 之后重编 Rust
 ```
 
-- 生命周期由 `board.sh` 管理；后端是 Rust，前端是 Vite dev server，均使用 88 生产环境现有端口。
+- 生命周期由 `board.sh` 管理；后端是 Rust，前端默认是 Vite dev server。
 - 默认监听 `0.0.0.0`(局域网可直接访问);只想本机访问时 `BOARD_HOST=127.0.0.1 ./board.sh up`。
+- 启动前会检查端口；被占用时直接报错并给出可用端口，例如 `BOARD_PORT=8800 ./board.sh up`。
+- 共享机器上 Rust 二进制按 `hostname + glibc` 分目录编译（`backend-rs/target/by-host/`），不会误用别的系统编出的二进制。
+- 弱网/公网可用 `BOARD_WEB_MODE=preview ./board.sh up`：先构建 `dist`，再由 Vite preview 提供静态资源和同一 `/api` 代理。
 - 依赖缺失时脚本会自动构建: Rust 走 `cargo build --release`,前端走 npm。
   **不要自己起 uvicorn/cargo/vite。**
 - Rust 后端没有 FastAPI 自带的 `/docs`,端点速查看 `PROTOCOL.md` 的第 3 节,
