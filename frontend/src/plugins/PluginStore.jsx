@@ -568,6 +568,22 @@ export default function PluginStore() {
       setNotice('已退出登录。')
     },
   })
+  const ide = useQuery({
+    queryKey: ['ide', 'status'],
+    queryFn: () => request('GET', '/api/ide/status'),
+    retry: false,
+    staleTime: 30_000,
+  })
+  const ideInstall = useMutation({
+    mutationFn: () => request('POST', '/api/ide/install', undefined, { timeout: 120_000 }),
+    onSuccess: (result) => {
+      setNotice(result.failed?.length
+        ? `已安装 ${result.installed.length} 个 IDE，${result.failed.length} 个失败。`
+        : `已在 ${result.installed.length} 个 IDE 中安装 v${result.version}，重载窗口后生效。`)
+      ide.refetch()
+    },
+    onError: (error) => setNotice('IDE 安装失败：' + error.message),
+  })
   useEffect(() => {
     let active = true
     request('POST', '/api/plugins/refresh')
@@ -671,6 +687,24 @@ export default function PluginStore() {
             </form>
           )}
         </div>
+      )}
+      {!!ide.data?.targets?.length && (
+        <section className="plugin-ide" aria-label="IDE 集成">
+          <div className="plugin-ide-copy">
+            <strong>IDE 集成</strong>
+            <span>检测到 {ide.data.targets.length} 个远程/本机 IDE；安装后面板会自动出现 LongCarve 侧边栏。</span>
+          </div>
+          <div className="plugin-ide-targets">
+            {ide.data.targets.map((target) => (
+              <span className={'plugin-ide-chip' + (target.installed ? ' is-installed' : '')} key={target.id}>
+                {target.label}{target.installed ? ` · v${target.version}` : ''}
+              </span>
+            ))}
+          </div>
+          <button className="plugin-button" type="button" onClick={() => ideInstall.mutate()} disabled={ideInstall.isPending}>
+            {ideInstall.isPending ? '正在安装…' : '安装 / 更新 VSIX'}
+          </button>
+        </section>
       )}
       {!community && storePlugin && (
         <PluginUpdate

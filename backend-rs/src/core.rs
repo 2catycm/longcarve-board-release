@@ -337,3 +337,153 @@ pub async fn build_status(Path(id): Path<String>) -> Result<Json<Value>, AppErro
         None => Err(AppError::new(404, "build job not found")),
     }
 }
+
+// ---------------------------------------------------------------------------
+// IDE 集成：看板运行在哪台机器，就把 VSIX 装到那台机器上已有的 IDE server。
+// ---------------------------------------------------------------------------
+
+fn ide_roots() -> Vec<(&'static str, &'static str, std::path::PathBuf)> {
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default();
+    vec![
+        ("vscode", "VS Code", home.join(".vscode-server")),
+        ("vscode-insiders", "VS Code Insiders", home.join(".vscode-server-insiders")),
+        ("trae", "Trae CN", home.join(".trae-cn-server")),
+        ("codebuddy", "CodeBuddy CN", home.join(".codebuddy-server-cn")),
+        ("cursor", "Cursor", home.join(".cursor-server")),
+    ]
+}
+
+fn vsix_path() -> Option<std::path::PathBuf> {
+    if let Ok(path) = std::env::var("LONGCARVE_VSIX") {
+        let path = std::path::PathBuf::from(path);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    [
+        crate::repo_root().join("tools/longcarve-board.vsix"),
+        crate::repo_root().join("longcarve/plugins/ide/longcarve-board.vsix"),
+    ]
+    .into_iter()
+    .find(|path| path.is_file())
+}
+
+fn installed_version(root: &std::path::Path) -> (bool, Option<String>) {
+    let dir = root.join("extensions");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return (false, None);
+    };
+    let mut found = (false, None);
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with("longcarve.longcarve-board-") {
+            continue;
+        }
+        let manifest = entry.path().join("package.json");
+        let version = std::fs::read_to_string(manifest)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .and_then(|doc| doc["version"].as_str().map(str::to_string));
+        if version.as_deref().is_some_and(|v| found.1.as_deref().map(|old| v > old).unwrap_or(true)) {
+            found = (true, version);
+        }
+    }
+    found
+}
+
+pub async fn ide_status() -> Json<Value> {
+    let targets: Vec<Value> = ide_roots()
+        .into_iter()
+        .filter(|(_, _, root)| root.is_dir())
+        .map(|(id, label, root)| {
+            let (installed, version) = installed_version(&root);
+            json!({
+                "id": id,
+                "label": label,
+                "root": root,
+                "installed": installed,
+                "version": version,
+            })
+        })
+        .collect();
+    Json(json!({
+        "vsix": vsix_path(),
+        "targets": targets,
+    }))
+}
+
+pub async fn ide_install(headers: axum::http::HeaderMap) -> Result<Json<Value>, AppError> {
+    crate::auth::authorize_write(&headers, "")
+        .map_err(|(status, message)| AppError::new(status.as_u16(), message))?;
+    let Some(vsix) = vsix_path() else {
+        return Err(AppError::new(
+            404,
+            "找不到 VSIX。把 longcarve-board.vsix 放到 tools/ 或设置 LONGCARVE_VSIX。",
+        ));
+    };
+    let temp = std::env::temp_dir().join(format!("lc-vsix-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&temp).map_err(|e| AppError::new(500, e.to_string()))?;
+    let output = tokio::process::Command::new("unzip")
+        .arg("-q")
+        .arg(&vsix)
+        .arg("-d")
+        .arg(&temp)
+        .output()
+        .await
+        .map_err(|e| AppError::new(500, format!("unzip failed: {e}")))?;
+    if !output.status.success() {
+        let _ = std::fs::remove_dir_all(&temp);
+        return Err(AppError::new(500, "VSIX 解包失败；确认系统有 unzip。"));
+    }
+    let source = temp.join("extension");
+    let version = std::fs::read_to_string(source.join("package.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|doc| doc["version"].as_str().map(str::to_string))
+        .ok_or_else(|| AppError::new(500, "VSIX 缺少 package.json 或 version。"))?;
+    let mut installed = Vec::new();
+    let mut failed = Vec::new();
+    for (id, label, root) in ide_roots() {
+        if !root.is_dir() {
+            continue;
+        }
+        let target = root
+            .join("extensions")
+            .join(format!("longcarve.longcarve-board-{version}"));
+        if let Some(parent) = target.parent() {
+            if let Err(error) = std::fs::create_dir_all(parent) {
+                failed.push(json!({"id": id, "error": error.to_string()}));
+                continue;
+            }
+        }
+        let _ = std::fs::remove_dir_all(&target);
+        match copy_tree(&source, &target) {
+            Ok(()) => installed.push(json!({"id": id, "label": label, "version": version})),
+            Err(error) => failed.push(json!({"id": id, "error": error})),
+        }
+    }
+    let _ = std::fs::remove_dir_all(&temp);
+    Ok(Json(json!({
+        "ok": failed.is_empty(),
+        "version": version,
+        "installed": installed,
+        "failed": failed,
+        "hint": "重载对应 IDE 窗口后，活动栏会出现 LongCarve。",
+    })))
+}
+
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
+    for entry in std::fs::read_dir(from).map_err(|e| e.to_string())?.flatten() {
+        let source = entry.path();
+        let target = to.join(entry.file_name());
+        if source.is_dir() {
+            copy_tree(&source, &target)?;
+        } else {
+            std::fs::copy(&source, &target).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}

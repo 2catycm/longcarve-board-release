@@ -244,6 +244,8 @@ async fn main() {
         .route("/api/core/doctor", get(core::doctor))
         .route("/api/core/build", post(core::build))
         .route("/api/core/build/{id}", get(core::build_status))
+        .route("/api/ide/status", get(core::ide_status))
+        .route("/api/ide/install", post(core::ide_install))
         .route("/api/groups", get(handlers::groups))
         .route("/api/stats", get(handlers::stats))
         // 图表交叉引用: label -> 编号(读 output/label_numbers.json,供前端渲染)

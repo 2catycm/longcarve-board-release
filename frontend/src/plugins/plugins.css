@@ -672,3 +672,21 @@ ul.plugin-notice { padding-left: 1.75rem; }
 .plugin-surface-links a { color: var(--accent); text-decoration: none; }
 .plugin-surface-links a:hover { text-decoration: underline; }
 .plugin-surface-links code { font-size: 11px; color: var(--ink-soft); background: var(--paper-deep); border: 1px solid var(--line); border-radius: 5px; padding: 2px 5px; }
+
+.plugin-ide {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .6rem .9rem;
+  margin: 0 0 1rem;
+  padding: .7rem .85rem;
+  border: 1px solid var(--line, #d8d3e6);
+  border-radius: .65rem;
+  background: var(--surface-soft, #f7f5fb);
+  font-size: .84rem;
+}
+.plugin-ide-copy { display: grid; gap: .15rem; flex: 1 1 260px; }
+.plugin-ide-copy span { color: var(--ink-soft); font-size: .78rem; }
+.plugin-ide-targets { display: flex; flex-wrap: wrap; gap: .3rem; }
+.plugin-ide-chip { padding: .15rem .5rem; border-radius: 99px; border: 1px solid var(--line, #d8d3e6); font-size: .72rem; color: var(--ink-soft); }
+.plugin-ide-chip.is-installed { border-color: #2f7d4f; color: #2f7d4f; background: #eef7f1; }
