@@ -153,6 +153,11 @@ rust_up() {
 
 frontend_up() {
     prepare_local_plugin_ui
+    # vite 的 /api 代理跟随 BOARD_PORT,缺省会回退 8787 —— 同一台机器上多项目并存时,
+    # 漏传就会把 A 项目的界面接到 B 项目的后端(实测: thesis 的 5194 显示了 LoRA's ARK)。
+    # 前端永远跟本脚本解析出的后端端口走,不依赖调用者有没有导出。
+    BOARD_PORT="$API_PORT"
+    export BOARD_PORT
     if curl -s --max-time 2 "http://127.0.0.1:$WEB_PORT" >/dev/null 2>&1; then
         echo "frontend: already running at http://127.0.0.1:$WEB_PORT"
         return 0

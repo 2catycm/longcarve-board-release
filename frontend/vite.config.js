@@ -6,8 +6,14 @@ const boardRoot = fileURLToPath(new URL('..', import.meta.url))
 const loopback = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 const localHost = /^(localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?$/
 const proxySecret = process.env.LONGCARVE_PLUGIN_LOCAL_UI_SECRET
+const apiTarget = `http://127.0.0.1:${process.env.BOARD_PORT || 8787}`
+// 多项目并存在同一台机器上是常态。没传 BOARD_PORT 就会静默代理到 8787,
+// 把别的项目的卡片显示到本项目界面上 —— 至少让人在启动日志里看见。
+if (!process.env.BOARD_PORT) {
+  console.warn(`[board] BOARD_PORT 未设置,/api 将代理到 ${apiTarget}(可能不是本项目后端)`)
+}
 const apiProxy = {
-  target: `http://127.0.0.1:${process.env.BOARD_PORT || 8787}`,
+  target: apiTarget,
   configure(proxy) {
     proxy.on('proxyReq', (upstream, request) => {
       upstream.removeHeader('x-longcarve-local-ui')
