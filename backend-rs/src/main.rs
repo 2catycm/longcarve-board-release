@@ -242,6 +242,7 @@ async fn main() {
         .route("/api/plugins/update", post(plugins::update))
         .route("/api/papers", get(papers::list))
         .route("/api/papers/file", get(papers::file))
+        .route("/api/papers/page", get(papers::page_image))
         // Core 插件：变体发现、编译环境体检、受控编译。
         .route("/api/core/variants", get(core::variants))
         .route("/api/core/doctor", get(core::doctor))

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use axum::Json as AxJson;
 use axum::body::Body;
@@ -123,6 +123,47 @@ fn modified_seconds(metadata: &std::fs::Metadata) -> u64 {
         .unwrap_or(0)
 }
 
+/// 白名单内的论文路径 -> 规范化绝对路径。`..`、绝对路径、非 PDF 一律拒绝。
+fn resolve_declared(state: &AppState, requested: &str) -> Result<PathBuf, AppError> {
+    let canonical = resolve_declared(&state, requested)?;
+    Ok(canonical)
+}
+
+fn page_cache() -> &'static Mutex<HashMap<String, Arc<Vec<u8>>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Arc<Vec<u8>>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn page_count_cache() -> &'static Mutex<HashMap<String, u32>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, u32>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// `pdfinfo` 的 "Pages:" 行。失败时返回 0，前端退回"未知页数"模式。
+fn pdf_pages(path: &Path) -> u32 {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return 0;
+    };
+    let key = format!("{}|{}", path.display(), modified_seconds(&metadata));
+    if let Some(hit) = page_count_cache().lock().unwrap().get(&key) {
+        return *hit;
+    }
+    let count = std::process::Command::new("pdfinfo")
+        .arg(path)
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| {
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("Pages:").map(str::trim).map(str::to_string))
+                .and_then(|value| value.parse::<u32>().ok())
+        })
+        .unwrap_or(0);
+    page_count_cache().lock().unwrap().insert(key, count);
+    count
+}
+
 /// GET /api/papers —— 列出 BOARD.md 声明的论文产物及其编译元数据。
 pub async fn list(
     State(state): State<Arc<AppState>>,
@@ -144,6 +185,7 @@ pub async fn list(
                 "exists": metadata.is_some(),
                 "size": metadata.as_ref().map(std::fs::Metadata::len).unwrap_or(0),
                 "mtime": metadata.as_ref().map(modified_seconds).unwrap_or(0),
+                "pages": if metadata.is_some() { pdf_pages(&absolute) } else { 0 },
             }))
         })
         .collect::<Result<Vec<_>, AppError>>()?;
@@ -221,6 +263,112 @@ pub async fn file(
         header::HeaderValue::from_static("nosniff"),
     );
     Ok(response)
+}
+
+/// GET /api/papers/page?path=...&page=N&dpi=96 —— 单页 PNG。
+///
+/// 图片模式比 iframe 内嵌 PDF 更适合"看着某一页给 AI 提问题"：
+/// 页面是普通 `<img>`，可以复制到剪贴板，也可以只截这一页。
+pub async fn page_image(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    ensure_same_origin(&headers)?;
+    let requested = query.get("path").map(String::as_str).unwrap_or("").trim();
+    if requested.is_empty() {
+        return Err(AppError::new(422, "缺少 path 参数"));
+    }
+    let page: u32 = query
+        .get("page")
+        .and_then(|value| value.trim().parse().ok())
+        .ok_or_else(|| AppError::new(422, "缺少 page 参数（从 1 起）"))?;
+    if page == 0 {
+        return Err(AppError::new(422, "page 从 1 开始"));
+    }
+    let dpi: u32 = query
+        .get("dpi")
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(110)
+        .clamp(48, 220);
+
+    let absolute = resolve_declared(&state, requested)?;
+    let metadata = std::fs::metadata(&absolute)
+        .map_err(|error| AppError::new(404, format!("读 {} 失败: {error}", absolute.display())))?;
+    let key = format!(
+        "{}|{}|{page}|{dpi}",
+        absolute.display(),
+        modified_seconds(&metadata)
+    );
+    if let Some(hit) = page_cache().lock().unwrap().get(&key) {
+        return Ok(png_response(hit.clone()));
+    }
+
+    // pdftocairo 能把 PNG 写到 stdout（输出名给 `-`），pdftoppm 做不到。
+    let out = tokio::task::spawn_blocking(move || {
+        std::process::Command::new("pdftocairo")
+            .args([
+                "-png",
+                "-f",
+                &page.to_string(),
+                "-l",
+                &page.to_string(),
+                "-r",
+                &dpi.to_string(),
+                "-singlefile",
+            ])
+            .arg(&absolute)
+            .arg("-")
+            .output()
+    })
+    .await
+    .map_err(|error| AppError::new(500, format!("渲染任务失败: {error}")))?
+    .map_err(|error| {
+        AppError::new(
+            503,
+            format!("单页渲染需要 poppler 的 pdftocairo，本机没找到: {error}"),
+        )
+    })?;
+    if !out.status.success() {
+        return Err(AppError::new(
+            500,
+            format!(
+                "pdftocairo 渲染失败: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        ));
+    }
+    if out.stdout.is_empty() {
+        return Err(AppError::new(404, format!("第 {page} 页不存在")));
+    }
+
+    let bytes = Arc::new(out.stdout);
+    {
+        let mut cache = page_cache().lock().unwrap();
+        if cache.len() > 96 {
+            cache.clear();
+        }
+        cache.insert(key, bytes.clone());
+    }
+    Ok(png_response(bytes))
+}
+
+fn png_response(bytes: Arc<Vec<u8>>) -> Response {
+    let mut response = Response::new(Body::from((*bytes).clone()));
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static("image/png"),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("private, max-age=300"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        header::HeaderValue::from_static("nosniff"),
+    );
+    response
 }
 
 #[cfg(test)]
