@@ -14,6 +14,7 @@ import { readUser, writeUser, clearUser, normalizeUser, GUEST, USER_MAX } from '
 import ReviewWorkspace from './review/ReviewWorkspace.jsx'
 import PapersWorkspace from './papers/PapersWorkspace.jsx'
 import SearchView from './search/SearchView.jsx'
+import PluginStore from './plugins/PluginStore.jsx'
 // skill 包原文(?raw = 打包时把文件内容内联进来)。「文档」页给人看、给 agent 下载,
 // 内容始终跟仓库里那两份真实文件一致,不另抄一份免得两边漂移。
 import SKILL_MD from '../../docs/card-skill/SKILL.md?raw'
@@ -37,6 +38,7 @@ const NAV_VIEWS = [
   ['papers', '论文', 'Papers'],
   ['review', '审稿', 'Review'],
   ['docs', '文档', 'Docs'],
+  ['plugins', '插件', 'Plugins'],
 ]
 
 // 卡片编号冲突横幅: 后端 /api/stats 的 id_conflicts 非空时出现。同屏列出撞号的所有文件,
@@ -2332,6 +2334,7 @@ export default function App() {
     if (location.hash.startsWith('#/review')) return 'review'
     if (location.hash.startsWith('#/papers')) return 'papers'
     if (location.hash.startsWith('#/search')) return 'search'
+    if (location.hash.startsWith('#/plugins')) return 'plugins'
     return 'board'
   })
   useEffect(() => {
@@ -2339,7 +2342,8 @@ export default function App() {
       if (location.hash.startsWith('#/review')) setView('review')
       else if (location.hash.startsWith('#/papers')) setView('papers')
       else if (location.hash.startsWith('#/search')) setView('search')
-      else setView((current) => (current === 'papers' || current === 'search' ? 'board' : current))
+      else if (location.hash.startsWith('#/plugins')) setView('plugins')
+      else setView((current) => (current === 'papers' || current === 'search' || current === 'plugins' ? 'board' : current))
     }
     window.addEventListener('hashchange', onHash)
     return () => window.removeEventListener('hashchange', onHash)
@@ -2347,7 +2351,8 @@ export default function App() {
   const selectView = (next) => {
     if (next === 'papers') history.replaceState(null, '', '#/papers')
     else if (next === 'search') history.replaceState(null, '', '#/search')
-    else if (location.hash.startsWith('#/papers') || location.hash.startsWith('#/search')) {
+    else if (next === 'plugins') history.replaceState(null, '', '#/plugins')
+    else if (location.hash.startsWith('#/papers') || location.hash.startsWith('#/search') || location.hash.startsWith('#/plugins')) {
       history.replaceState(null, '', `${location.pathname}${location.search}`)
     }
     setView(next)
@@ -3061,6 +3066,7 @@ export default function App() {
       {view === 'docs' && <DocsView notify={notify} />}
 
       {view === 'papers' && <PapersWorkspace />}
+      {view === 'plugins' && <PluginStore />}
 
       {view === 'review' && (
         <ReviewWorkspace initialFilter={reviewFilter}

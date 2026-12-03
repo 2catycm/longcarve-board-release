@@ -1,0 +1,11 @@
+.plugin-store { margin: 0 auto; max-width: 70rem; padding: 1.25rem; }
+.plugin-store-header, .plugin-meta { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; }
+.plugin-store-header h2, .plugin-meta h3 { margin: 0; }
+.plugin-store-header small, .plugin-list small { display: block; margin-top: .35rem; color: var(--ink-soft); }
+.plugin-list { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: 1rem; }
+.plugin-list > li, .plugin-install { border: 1px solid var(--line, #ccc); background: var(--card); padding: 1rem; }
+.plugin-list > li p { margin: .55rem 0; }
+.plugin-list .nav-tab, .plugin-command { display: inline-block; margin-top: .75rem; }
+.plugin-install { margin: 1rem 0; }
+.plugin-install label, .plugin-install input { display: block; margin: .5rem 0; }
+.plugin-error { color: var(--red, #9c2727); }

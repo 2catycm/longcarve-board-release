@@ -16,6 +16,7 @@ mod focus;
 mod handlers;
 mod model;
 mod papers;
+mod plugins;
 mod review;
 mod search;
 mod store;
@@ -214,6 +215,9 @@ async fn main() {
         .route("/api/related", get(handlers::related))
         .route("/api/conflicts/resolve", post(handlers::resolve_conflict))
         // 论文预览保持 88 已验证的只读白名单实现。
+        .route("/api/plugins", get(plugins::list))
+        .route("/api/plugins/refresh", post(plugins::refresh))
+        .route("/api/plugins/install", post(plugins::install))
         .route("/api/papers", get(papers::list))
         .route("/api/papers/file", get(papers::file))
         .route("/api/groups", get(handlers::groups))
