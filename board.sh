@@ -47,6 +47,32 @@ running_backend() {
     fi
 }
 
+prepare_local_plugin_ui() {
+    case "$HOST" in 127.0.0.1|::1) ;; *) return 0 ;; esac
+    mkdir -p "$LOG_DIR"
+    LONGCARVE_PLUGIN_LOCAL_UI_SECRET="$(python3 - "$LOG_DIR/plugin-ui.key" <<'PYKEY'
+import os
+from pathlib import Path
+import secrets
+import sys
+import tempfile
+
+key = Path(sys.argv[1])
+if not key.is_file():
+    with tempfile.NamedTemporaryFile(dir=key.parent, delete=False) as temporary:
+        temporary.write(secrets.token_urlsafe(32).encode("ascii"))
+    try:
+        os.link(temporary.name, key)
+    except FileExistsError:
+        pass
+    finally:
+        os.unlink(temporary.name)
+print(key.read_text(encoding="ascii").strip())
+PYKEY
+)"
+    export LONGCARVE_PLUGIN_LOCAL_UI_SECRET
+}
+
 backend_up() {
     if api_alive; then
         echo "backend: already running at $API ($(running_backend))"
@@ -56,6 +82,7 @@ backend_up() {
 }
 
 rust_up() {
+    prepare_local_plugin_ui
     if [ ! -x "$RS_BIN" ]; then
         # 二进制不存在就现编(与 venv 自愈同一套思路: 编译产物是可再生产的)
         echo "backend: 编译 Rust 后端(release,首次 1-2 分钟)..."
@@ -86,6 +113,7 @@ rust_up() {
 }
 
 frontend_up() {
+    prepare_local_plugin_ui
     if curl -s --max-time 2 "http://127.0.0.1:$WEB_PORT" >/dev/null 2>&1; then
         echo "frontend: already running at http://127.0.0.1:$WEB_PORT"
         return 0

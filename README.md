@@ -145,3 +145,7 @@ python3 $S from-md draft.md --priority P0 --origin human_direct --group 30_x
 抽出时移除了该论文的全部内容与私有信息,只保留机制与协议;
 2026-09 把那两个月里长出来的 Rust 后端、番茄钟、AI 辅助、编号派生、离线队列
 反哺回本仓 — 从此这一份是上游。
+
+## 插件商店
+
+看板的插件安装、更新检查、按 tag 更新和商店自更新见 [docs/plugin-store.md](docs/plugin-store.md)。

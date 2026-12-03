@@ -3,6 +3,20 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
 const boardRoot = fileURLToPath(new URL('..', import.meta.url))
+const loopback = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
+const localHost = /^(localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?$/
+const proxySecret = process.env.LONGCARVE_PLUGIN_LOCAL_UI_SECRET
+const apiProxy = {
+  target: `http://127.0.0.1:${process.env.BOARD_PORT || 8787}`,
+  configure(proxy) {
+    proxy.on('proxyReq', (upstream, request) => {
+      upstream.removeHeader('x-longcarve-local-ui')
+      if (proxySecret && loopback.has(request.socket.remoteAddress) && localHost.test(request.headers.host || '')) {
+        upstream.setHeader('x-longcarve-local-ui', proxySecret)
+      }
+    })
+  },
+}
 
 export default defineConfig({
   plugins: [react()],
@@ -17,7 +31,7 @@ export default defineConfig({
     allowedHosts: true,
     proxy: {
       // 代理目标跟随 BOARD_PORT(多实例并存时各连各的后端),缺省回退 8787。
-      '/api': `http://127.0.0.1:${process.env.BOARD_PORT || 8787}`,
+      '/api': apiProxy,
     },
   },
   // mermaid(甘特图)间接依赖 dayjs;某些 node/vite 组合下预构建扫描解析不到它,
