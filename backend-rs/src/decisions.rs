@@ -165,7 +165,8 @@ fn options_of(decision: Option<&serde_yaml::Mapping>, body: &str) -> Vec<Value> 
             let rest = rest.trim_start_matches([':', '：']).trim();
             for part in rest.split(['；', ';']) {
                 let label = part.trim().trim_end_matches(['。', '.']);
-                if label.is_empty() {
+                // 「备选：无。」不是方案，别给用户一个叫"无"的选项。
+                if label.is_empty() || matches!(label, "无" | "暂无" | "没有" | "n/a" | "none") {
                     continue;
                 }
                 let id = char::from(b'A' + options.len() as u8).to_string();
@@ -480,6 +481,12 @@ mod tests {
         assert_eq!(options.len(), 2);
         assert_eq!(options[0]["id"], "A");
         assert_eq!(options[1]["label"], "未完成部分写成计划");
+    }
+
+    #[test]
+    fn placeholder_alternatives_are_not_options() {
+        let options = options_of(None, "备选：无。\n");
+        assert!(options.is_empty());
     }
 
     #[test]
