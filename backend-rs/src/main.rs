@@ -230,6 +230,7 @@ async fn main() {
         .route("/api/plugins", get(plugins::list))
         .route("/api/plugins/session", get(plugins::session))
         .route("/api/plugins/surfaces", get(plugins::surfaces))
+        .route("/api/plugins/themes", get(plugins::themes))
         .route("/api/plugins/{id}/ui/{*path}", get(plugins::ui))
         .route("/api/plugins/{id}/openapi.json", get(plugins::openapi))
         .route("/api/plugins/discover", get(plugins::discover))

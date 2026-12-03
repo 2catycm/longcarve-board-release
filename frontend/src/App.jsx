@@ -14,6 +14,7 @@ import { readUser, writeUser, clearUser, normalizeUser, GUEST, USER_MAX } from '
 import ReviewWorkspace from './review/ReviewWorkspace.jsx'
 import PapersWorkspace from './papers/PapersWorkspace.jsx'
 import DecisionsWorkspace from './decisions/DecisionsWorkspace.jsx'
+import ThemePicker from './theme.jsx'
 import SearchView from './search/SearchView.jsx'
 import PluginStore from './plugins/PluginStore.jsx'
 // skill 包原文(?raw = 打包时把文件内容内联进来)。「文档」页给人看、给 agent 下载,
@@ -2984,6 +2985,7 @@ export default function App() {
             </button>
           ))}
         </nav>
+        <ThemePicker />
         {/* 审稿视图自带目标横幅与进度,隐藏看板专属状态控件,让 rebuttal 目标占据首屏 */}
         {view !== 'review' && view !== 'plugins' && !String(view).startsWith('plugin:') && (<>
         <button

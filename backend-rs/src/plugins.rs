@@ -194,6 +194,40 @@ pub async fn surfaces() -> Json<Value> {
     Json(serde_json::json!({ "surfaces": collect_surfaces(&crate::repo_root()) }))
 }
 
+/// 皮肤是插件能力，不是 Board 内置主题：插件在 manifest 里声明
+/// `provides.theme.themes: [{id,label,file}]`，Board 只负责把 CSS 挂到 <head>。
+fn collect_themes(root: &FsPath) -> Vec<Value> {
+    let mut themes = Vec::new();
+    for (id, path, _) in catalog_plugins(root) {
+        let Some(manifest) = plugin_manifest(root, &path) else { continue };
+        let Some(items) = manifest
+            .pointer("/provides/theme/themes")
+            .and_then(Value::as_array)
+        else {
+            continue;
+        };
+        for item in items {
+            let Some(file) = item.get("file").and_then(Value::as_str) else { continue };
+            let label = item
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or(file);
+            let theme_id = item.get("id").and_then(Value::as_str).unwrap_or(file);
+            themes.push(serde_json::json!({
+                "plugin": id,
+                "id": theme_id,
+                "label": label,
+                "css_url": format!("/api/plugins/{}/ui/{}", id, file),
+            }));
+        }
+    }
+    themes
+}
+
+pub async fn themes() -> Json<Value> {
+    Json(serde_json::json!({ "themes": collect_themes(&crate::repo_root()) }))
+}
+
 fn installed_plugin_dir(root: &FsPath, id: &str) -> Result<PathBuf, AppError> {
     if !valid_id(id) {
         return Err(AppError::new(400, "Invalid plugin ID."));

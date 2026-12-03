@@ -85,14 +85,16 @@ export default function PapersWorkspace() {
   const [doctor, setDoctor] = useState(null)
   const [job, setJob] = useState(null)
   const [building, setBuilding] = useState('')
-  const [mode, setMode] = useState('image')
+  const [mode, setMode] = useState('pdf')
   const [page, setPage] = useState(1)
   const [zoom, setZoom] = useState(100)
+  const [focusMode, setFocusMode] = useState(false)
   const [picked, setPicked] = useState(() => new Set())
   const [toast, setToast] = useState('')
   const [draft, setDraft] = useState(null)
   const [saving, setSaving] = useState(false)
   const stageRef = useRef(null)
+  const viewportRef = useRef(null)
 
   const say = useCallback((message) => {
     setToast(message)
@@ -167,6 +169,33 @@ export default function PapersWorkspace() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [mode, page, goTo])
+
+  useEffect(() => {
+    document.body.classList.toggle('papers-focus', focusMode)
+    return () => document.body.classList.remove('papers-focus')
+  }, [focusMode])
+
+  useEffect(() => {
+    if (!focusMode) return undefined
+    const onKey = (event) => {
+      if (event.key === 'Escape') setFocusMode(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [focusMode])
+
+  // 滚轮缩放: React 的 onWheel 在部分浏览器是 passive, 必须用原生监听才能 preventDefault。
+  useEffect(() => {
+    const node = viewportRef.current
+    if (!node || mode !== 'image') return undefined
+    const onWheel = (event) => {
+      if (!(event.ctrlKey || event.metaKey)) return
+      event.preventDefault()
+      setZoom((value) => Math.min(220, Math.max(50, value - Math.sign(event.deltaY) * 10)))
+    }
+    node.addEventListener('wheel', onWheel, { passive: false })
+    return () => node.removeEventListener('wheel', onWheel)
+  }, [mode, current?.path])
 
   const refresh = async () => {
     if (await load()) setRevision((value) => value + 1)
@@ -293,7 +322,7 @@ export default function PapersWorkspace() {
   }
 
   return (
-    <section className="papers-workspace" aria-label="论文阅读与编译">
+    <section className={'papers-workspace' + (focusMode ? ' is-focus' : '')} aria-label="论文阅读与编译">
       <header className="papers-topbar">
         <div className="papers-topbar-title">
           <span className="papers-kicker">MANUSCRIPT</span>
@@ -442,11 +471,14 @@ export default function PapersWorkspace() {
                     <button type="button" onClick={() => setZoom((value) => Math.min(220, value + 10))}>＋</button>
                   </div>
                 )}
+                <button type="button" className="paper-focus-btn" onClick={() => setFocusMode((value) => !value)}>
+                  {focusMode ? '退出聚焦' : '聚焦阅读'}
+                </button>
               </div>
             </div>
 
             {current.exists ? (
-              <div className="paper-viewport">
+              <div className="paper-viewport" ref={viewportRef}>
                 {mode === 'diff' ? (
                   <div className="paper-diff-wrap">
                     <PapersDiff papers={papers} />
@@ -466,7 +498,7 @@ export default function PapersWorkspace() {
                     key={`${current.path}-${current.mtime}-${revision}`}
                     className="paper-frame"
                     title={`${current.label} PDF`}
-                    src={fileUrl(current, revision)}
+                    src={`${fileUrl(current, revision)}#page=${page}${zoom !== 100 ? `&zoom=${zoom}` : ''}`}
                   />
                 )}
               </div>
@@ -478,9 +510,11 @@ export default function PapersWorkspace() {
               </div>
             )}
 
-            {current.exists && mode === 'image' && (
+            {current.exists && mode !== 'diff' && (
               <footer className="paper-stage-foot">
-                <PageStrip pages={pages} page={page} picked={picked} onPick={pickPage} />
+                {mode === 'image' && (
+                  <PageStrip pages={pages} page={page} picked={picked} onPick={pickPage} />
+                )}
                 <div className="paper-page-actions">
                   <div className="paper-pager">
                     <button type="button" onClick={() => goTo(page - 1)} disabled={page <= 1}>◀</button>
@@ -502,27 +536,6 @@ export default function PapersWorkspace() {
                   <button type="button" onClick={downloadPage}>下载 PNG</button>
                   <button type="button" className="paper-copy" onClick={openDraft}>就此页建卡</button>
                 </div>
-                {draft && (
-                  <div className="paper-cardform">
-                    <input
-                      value={draft.title}
-                      aria-label="卡片标题"
-                      onChange={(event) => setDraft({ ...draft, title: event.target.value })}
-                    />
-                    <textarea
-                      value={draft.body}
-                      aria-label="卡片正文"
-                      placeholder="看到什么、想怎么改；细节可以之后补。"
-                      onChange={(event) => setDraft({ ...draft, body: event.target.value })}
-                    />
-                    <div className="paper-cardform-actions">
-                      <span className="rail-note">会带上 <code>{current.path} p{page}</code></span>
-                      <button type="button" onClick={() => setDraft(null)}>取消</button>
-                      <button type="button" className="paper-copy" disabled={saving || !draft.title.trim()}
-                        onClick={saveDraft}>{saving ? '保存中…' : '建卡'}</button>
-                    </div>
-                  </div>
-                )}
               </footer>
             )}
           </main>
@@ -530,6 +543,32 @@ export default function PapersWorkspace() {
       )}
 
       {toast && <div className="papers-toast" role="status">{toast}</div>}
+
+      {draft && (
+        <div className="paper-modal" role="dialog" aria-modal="true" aria-label="就此页建卡"
+          onClick={(event) => { if (event.target === event.currentTarget) setDraft(null) }}>
+          <div className="paper-modal-box">
+            <h3>就此页建卡</h3>
+            <p className="rail-note">会带上 <code>{current?.path} p{page}</code></p>
+            <input
+              value={draft.title}
+              aria-label="卡片标题"
+              onChange={(event) => setDraft({ ...draft, title: event.target.value })}
+            />
+            <textarea
+              value={draft.body}
+              aria-label="卡片正文"
+              placeholder="看到什么、想怎么改；细节可以之后补。"
+              onChange={(event) => setDraft({ ...draft, body: event.target.value })}
+            />
+            <div className="paper-modal-actions">
+              <button type="button" onClick={() => setDraft(null)}>取消</button>
+              <button type="button" className="paper-copy" disabled={saving || !draft.title.trim()}
+                onClick={saveDraft}>{saving ? '保存中…' : '建卡'}</button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   )
 }
