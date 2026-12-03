@@ -92,7 +92,7 @@ fn absolute_path(repo_root: &Path, configured: &str) -> Result<PathBuf, AppError
     Ok(repo_root.join(path))
 }
 
-fn ensure_same_origin(headers: &HeaderMap) -> Result<(), AppError> {
+pub(crate) fn ensure_same_origin(headers: &HeaderMap) -> Result<(), AppError> {
     let Some(origin) = headers
         .get(header::ORIGIN)
         .and_then(|value| value.to_str().ok())
@@ -123,15 +123,15 @@ fn modified_seconds(metadata: &std::fs::Metadata) -> u64 {
         .unwrap_or(0)
 }
 
-/// 白名单内的论文路径 -> 规范化绝对路径。`..`、绝对路径、非 PDF 一律拒绝。
-fn resolve_declared(state: &AppState, requested: &str) -> Result<PathBuf, AppError> {
+/// 白名单内的论文路径 -> 规范化绝对路径。`..`、绝对路径、逃逸出仓库的路径一律拒绝。
+pub(crate) fn resolve_declared(state: &AppState, requested: &str) -> Result<PathBuf, AppError> {
     let declared = configured_papers(&state.store.cards_dir)
         .into_iter()
         .any(|paper| paper.path == requested);
     if !declared {
         return Err(AppError::new(
             403,
-            "该路径未在 BOARD.md 的 papers: 中声明，拒绝访问",
+            format!("该路径未在 BOARD.md 的 papers: 中声明，拒绝访问: {requested}"),
         ));
     }
     let repo_root = crate::repo_root();

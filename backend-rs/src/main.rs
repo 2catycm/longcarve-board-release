@@ -19,6 +19,7 @@ mod focus;
 mod handlers;
 mod model;
 mod papers;
+mod papers_diff;
 mod plugins;
 mod review;
 mod search;
@@ -243,6 +244,7 @@ async fn main() {
         .route("/api/papers", get(papers::list))
         .route("/api/papers/file", get(papers::file))
         .route("/api/papers/page", get(papers::page_image))
+        .route("/api/papers/diff", get(papers_diff::diff))
         // Core 插件：变体发现、编译环境体检、受控编译。
         .route("/api/core/variants", get(core::variants))
         .route("/api/core/doctor", get(core::doctor))

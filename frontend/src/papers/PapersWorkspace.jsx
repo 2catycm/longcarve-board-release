@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { request } from '../http.js'
+import PapersDiff from './PapersDiff.jsx'
 import './papers.css'
 
-const HEIGHT_KEY = 'board.papers.viewerHeight'
+const DPI = 140
 
 function formatBytes(bytes) {
   if (!bytes) return '0 B'
@@ -19,25 +20,57 @@ function fileUrl(paper, revision = 0) {
   return `/api/papers/file?path=${encodeURIComponent(paper.path)}&v=${paper.mtime || 0}-${revision}`
 }
 
-function PdfFrame({ paper, revision }) {
-  const [loaded, setLoaded] = useState(false)
+function pageUrl(paper, page) {
+  return `/api/papers/page?path=${encodeURIComponent(paper.path)}&page=${page}&dpi=${DPI}&v=${paper.mtime || 0}`
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch {
+    const node = document.createElement('textarea')
+    node.value = text
+    node.style.position = 'fixed'
+    node.style.opacity = '0'
+    document.body.appendChild(node)
+    node.select()
+    const ok = document.execCommand('copy')
+    node.remove()
+    return ok
+  }
+}
+
+function download(blob, filename) {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 4000)
+}
+
+function PageStrip({ pages, page, picked, onPick }) {
+  if (!pages) return null
   return (
-    <>
-      {!loaded && (
-        <div className="paper-loading" role="status">
-          <span className="paper-loading-rule" />
-          <span>正在展开 PDF 手稿…</span>
-        </div>
-      )}
-      <iframe
-        key={`${paper.path}-${paper.mtime}-${revision}`}
-        className="paper-frame"
-        title={`${paper.label} PDF 预览`}
-        src={fileUrl(paper, revision)}
-        style={{ opacity: loaded ? 1 : 0 }}
-        onLoad={() => setLoaded(true)}
-      />
-    </>
+    <div className="paper-page-strip" role="listbox" aria-label="页码">
+      {Array.from({ length: pages }, (_, index) => index + 1).map((number) => (
+        <button
+          key={number}
+          type="button"
+          role="option"
+          aria-selected={picked.has(number)}
+          className={
+            'paper-page-no'
+            + (number === page ? ' is-current' : '')
+            + (picked.has(number) ? ' is-picked' : '')
+          }
+          onClick={(event) => onPick(number, event)}
+        >
+          {number}
+        </button>
+      ))}
+    </div>
   )
 }
 
@@ -52,11 +85,19 @@ export default function PapersWorkspace() {
   const [doctor, setDoctor] = useState(null)
   const [job, setJob] = useState(null)
   const [building, setBuilding] = useState('')
-  const [viewerHeight, setViewerHeight] = useState(() => {
-    const saved = Number(localStorage.getItem(HEIGHT_KEY))
-    return saved >= 360 && saved <= 1400 ? saved : 760
-  })
-  const frameShell = useRef(null)
+  const [mode, setMode] = useState('image')
+  const [page, setPage] = useState(1)
+  const [zoom, setZoom] = useState(100)
+  const [picked, setPicked] = useState(() => new Set())
+  const [toast, setToast] = useState('')
+  const [draft, setDraft] = useState(null)
+  const [saving, setSaving] = useState(false)
+  const stageRef = useRef(null)
+
+  const say = useCallback((message) => {
+    setToast(message)
+    window.setTimeout(() => setToast((current) => (current === message ? '' : current)), 2600)
+  }, [])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -82,14 +123,11 @@ export default function PapersWorkspace() {
   const loadCore = useCallback(async () => {
     setCoreError('')
     try {
-      const result = await request('GET', '/api/core/variants')
-      setCore(result)
+      setCore(await request('GET', '/api/core/variants'))
     } catch (cause) {
       setCoreError(cause.message)
     }
   }, [])
-
-  useEffect(() => { loadCore() }, [loadCore])
 
   const loadDoctor = useCallback(async () => {
     try {
@@ -99,18 +137,51 @@ export default function PapersWorkspace() {
     }
   }, [])
 
-  useEffect(() => { loadDoctor() }, [loadDoctor])
+  useEffect(() => { loadCore(); loadDoctor() }, [loadCore, loadDoctor])
+
+  const papers = useMemo(() => data?.papers || [], [data])
+  const current = papers.find((paper) => paper.path === activePath) || papers[0]
+  const pages = current?.pages || 0
+
+  useEffect(() => {
+    setPage(1)
+    setPicked(new Set())
+  }, [current?.path])
+
+  useEffect(() => {
+    if (pages && page > pages) setPage(pages)
+  }, [pages, page])
+
+  const goTo = useCallback((target) => {
+    if (!pages) return
+    setPage(Math.min(Math.max(1, target), pages))
+  }, [pages])
+
+  useEffect(() => {
+    if (mode !== 'image') return undefined
+    const onKey = (event) => {
+      if (event.target && /INPUT|TEXTAREA|SELECT/.test(event.target.tagName)) return
+      if (event.key === 'ArrowLeft') goTo(page - 1)
+      if (event.key === 'ArrowRight') goTo(page + 1)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [mode, page, goTo])
+
+  const refresh = async () => {
+    if (await load()) setRevision((value) => value + 1)
+  }
 
   const startBuild = async (variant, target) => {
     setBuilding(`${variant}:${target}`)
     setJob({ status: 'running', log: `正在启动 ${variant} → ${target}…\n`, variant, target })
     try {
       const started = await request('POST', '/api/core/build', { variant, target })
-      let current = started
-      while (current && current.status === 'running') {
+      let snapshot = started
+      while (snapshot && snapshot.status === 'running') {
         await new Promise((resolve) => setTimeout(resolve, 1500))
-        current = await request('GET', `/api/core/build/${started.id}`)
-        setJob(current)
+        snapshot = await request('GET', `/api/core/build/${started.id}`)
+        setJob(snapshot)
       }
       await load()
       setRevision((value) => value + 1)
@@ -121,115 +192,123 @@ export default function PapersWorkspace() {
     }
   }
 
-  const papers = useMemo(() => data?.papers || [], [data])
-  const current = papers.find((paper) => paper.path === activePath) || papers[0]
-  const refresh = async () => {
-    if (await load()) setRevision((value) => value + 1)
-  }
-  useEffect(() => {
-    const element = frameShell.current
-    if (!element || typeof ResizeObserver === 'undefined') return undefined
-    const observer = new ResizeObserver(() => {
-      const height = Math.round(element.getBoundingClientRect().height)
-      setViewerHeight((saved) => {
-        if (height < 360 || height > 1400 || Math.abs(height - saved) <= 4) return saved
-        localStorage.setItem(HEIGHT_KEY, String(height))
-        return height
-      })
+  const pickPage = (number, event) => {
+    const additive = event?.metaKey || event?.ctrlKey || event?.shiftKey
+    setPage(number)
+    setPicked((current) => {
+      const next = additive ? new Set(current) : new Set()
+      if (next.has(number)) next.delete(number)
+      else next.add(number)
+      return next
     })
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [current?.path])
-  const resetHeight = () => {
-    setViewerHeight(760)
-    localStorage.removeItem(HEIGHT_KEY)
+  }
+
+  const selection = useMemo(() => {
+    const set = new Set(picked)
+    if (!set.size) set.add(page)
+    return [...set].sort((a, b) => a - b)
+  }, [picked, page])
+
+  const locationText = () => {
+    if (!current) return ''
+    const suffix = selection.length === 1
+      ? `p${selection[0]}`
+      : selection.map((number) => `p${number}`).join(',')
+    return `${current.path} ${suffix}`
+  }
+
+  const copyLocation = async () => {
+    const text = locationText()
+    if (!text) return
+    say(await copyText(text) ? `已复制：${text}` : `复制失败：${text}`)
+  }
+
+  const copyImage = async () => {
+    if (!current) return
+    const numbers = selection
+    try {
+      const blobs = await Promise.all(numbers.map(async (number) => {
+        const response = await fetch(pageUrl(current, number))
+        if (!response.ok) throw new Error(`第 ${number} 页渲染失败 (HTTP ${response.status})`)
+        return response.blob()
+      }))
+      if (typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) {
+        throw new Error('no-clipboard')
+      }
+      await navigator.clipboard.write(
+        blobs.map((blob) => new ClipboardItem({ 'image/png': blob })),
+      )
+      say(numbers.length === 1 ? `已复制第 ${numbers[0]} 页图片` : `已复制 ${numbers.length} 页图片`)
+    } catch (cause) {
+      // 局域网 http 不是安全上下文，浏览器会拒绝写剪贴板：退化成下载，
+      // 至少让人能立刻把图片拖进对话里。
+      try {
+        const response = await fetch(pageUrl(current, page))
+        const blob = await response.blob()
+        const base = current.path.split('/').pop().replace(/\.pdf$/i, '')
+        download(blob, `${base}-p${page}.png`)
+        say(`剪贴板不可用（http 局域网），已下载 p${page}.png`)
+      } catch {
+        say(String(cause.message || '复制失败'))
+      }
+    }
+  }
+
+  const downloadPage = async () => {
+    if (!current) return
+    const response = await fetch(pageUrl(current, page))
+    if (!response.ok) {
+      say(`第 ${page} 页渲染失败`)
+      return
+    }
+    const base = current.path.split('/').pop().replace(/\.pdf$/i, '')
+    download(await response.blob(), `${base}-p${page}.png`)
+  }
+
+  const openDraft = () => {
+    if (!current) return
+    setDraft({ title: `第 ${page} 页：`, body: '' })
+  }
+
+  const saveDraft = async () => {
+    if (!current || !draft?.title.trim()) return
+    setSaving(true)
+    try {
+      const note = draft.body.trim()
+      const created = await request('POST', '/api/issues', {
+        title: draft.title.trim(),
+        body: `${note}\n\n论文：\`${current.path}\` p${page}\n`.trim(),
+        kind: 'paper',
+        origin: 'human_direct',
+        section: 'global',
+        priority: 'P1',
+      })
+      setDraft(null)
+      say(`已建卡 #${created.id}`)
+    } catch (cause) {
+      say(String(cause.message))
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (
-    <section className="papers-workspace" aria-label="论文 PDF 预览">
-      <header className="papers-heading">
-        <div>
-          <span className="papers-kicker">MANUSCRIPT READER · READ ONLY</span>
-          <h2>论文预览</h2>
-          <p>直接阅读仓库里的编译产物；审稿与时间线仍使用各自的工作台。</p>
+    <section className="papers-workspace" aria-label="论文阅读与编译">
+      <header className="papers-topbar">
+        <div className="papers-topbar-title">
+          <span className="papers-kicker">MANUSCRIPT</span>
+          <strong>论文</strong>
+          {current && <span className="papers-topbar-doc">{current.label}</span>}
         </div>
-        <div className="papers-actions">
+        <div className="papers-topbar-actions">
           {current?.exists && (
-            <a href={fileUrl(current)} target="_blank" rel="noreferrer" className="paper-action">
-              新窗口打开
-            </a>
+            <a href={fileUrl(current)} target="_blank" rel="noreferrer">新窗口</a>
           )}
           <button type="button" onClick={refresh} disabled={loading}>
-            {loading ? '刷新中…' : '刷新产物'}
+            {loading ? '刷新中…' : '刷新'}
           </button>
         </div>
       </header>
-
-      <section className="papers-variants" aria-label="Core 变体与编译">
-        <div className="papers-variants-head">
-          <div>
-            <span className="papers-kicker">CORE · BUILD</span>
-            <strong>变体与编译环境</strong>
-          </div>
-          <div className="papers-variants-actions">
-            <button type="button" onClick={() => { loadCore(); loadDoctor() }}>重新识别</button>
-          </div>
-        </div>
-        {doctor && (
-          <div className="papers-toolchain" role="status">
-            <span className={doctor.ok ? 'is-ok' : 'is-bad'}>
-              {doctor.ok ? '编译环境就绪' : '编译环境不完整'}
-            </span>
-            {doctor.checks.map((check) => (
-              <span key={check.name} className={check.ok ? 'is-ok' : 'is-bad'} title={check.ok ? check.version : check.hint}>
-                {check.name}{check.ok ? '' : ' ✕'}
-              </span>
-            ))}
-            {!doctor.ok && (
-              <span className="papers-toolchain-hint">
-                {doctor.checks.find((check) => !check.ok)?.hint || doctor.error || ''}
-              </span>
-            )}
-          </div>
-        )}
-        {coreError && <p className="papers-variant-note">Core 未就绪：{coreError}</p>}
-        {!coreError && core && core.variants.length === 0 && (
-          <p className="papers-variant-note">
-            还没有 <code>variants/primary/main.tex</code>。Core 的变体目录约定是
-            <code>variants/{'{primary,others,history}'}/&lt;name&gt;/main*.tex</code>。
-          </p>
-        )}
-        {!!core?.variants?.length && (
-          <div className="papers-variant-list">
-            {core.variants.map((variant) => (
-              <article className="papers-variant" key={`${variant.zone}-${variant.id}`}>
-                <div className="papers-variant-id">
-                  <strong>{variant.id}</strong>
-                  <span>{variant.zone === 'primary' ? '主变体' : variant.zone}</span>
-                </div>
-                <code>{variant.entries.join(' · ')}</code>
-                <div className="papers-variant-actions">
-                  <button type="button" onClick={() => startBuild(variant.id, 'pdfs')} disabled={!!building}>
-                    {building === `${variant.id}:pdfs` ? '编译中…' : '编译 PDF'}
-                  </button>
-                  <button type="button" onClick={() => startBuild(variant.id, 'pngs')} disabled={!!building}>
-                    {building === `${variant.id}:pngs` ? '渲染中…' : '导出 PNG'}
-                  </button>
-                </div>
-              </article>
-            ))}
-          </div>
-        )}
-        {job && (
-          <div className={`papers-buildjob is-${job.status}`}>
-            <div className="papers-buildjob-head">
-              <span>{job.status === 'running' ? '正在编译' : job.status === 'ok' ? '编译完成' : '编译失败'}</span>
-              <button type="button" onClick={() => setJob(null)}>收起</button>
-            </div>
-            <pre>{job.log || '等待编译器输出…'}</pre>
-          </div>
-        )}
-      </section>
 
       {error && (
         <div className="papers-error" role="alert">
@@ -239,101 +318,218 @@ export default function PapersWorkspace() {
       )}
 
       {!data && loading ? (
-        <div className="papers-initial" role="status">
-          <span className="paper-loading-rule" />
-          正在读取论文产物清单…
-        </div>
+        <div className="papers-initial" role="status">正在读取论文产物清单…</div>
       ) : !data ? (
         <div className="papers-empty">
-          <span className="papers-kicker">MANUSCRIPT INDEX UNAVAILABLE</span>
           <h3>暂时无法读取论文清单</h3>
-          <p>这不是“未配置论文”。请检查后端连接后重试，现有 Board 配置没有被修改。</p>
+          <p>检查后端连接后重试；Board 配置没有被修改。</p>
           <button type="button" onClick={load}>重新连接</button>
         </div>
       ) : papers.length === 0 ? (
         <div className="papers-empty">
-          <span className="papers-kicker">NO MANUSCRIPT CONFIGURED</span>
           <h3>还没有声明论文 PDF</h3>
-          <p>在 <code>{data?.board_md || 'revision_plan/BOARD.md'}</code> 的 frontmatter 中加入：</p>
+          <p>在 <code>{data.board_md}</code> 的 frontmatter 加入：</p>
           <pre>{`papers:\n  - label: 主稿\n    path: output/main.pdf`}</pre>
-          <p>路径相对于论文仓库根目录；只有声明过的文件才能通过预览 API 读取。</p>
         </div>
       ) : (
-        <div className="papers-layout">
-          <aside className="papers-index" aria-label="论文产物列表">
-            <div className="papers-index-head">
-              <span>产物索引</span>
-              <span>{String(papers.length).padStart(2, '0')}</span>
-            </div>
-            <div className="papers-doclist" role="tablist" aria-label="切换论文 PDF">
-              {papers.map((paper, index) => (
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={paper.path === current.path}
-                  key={paper.path}
-                  className={`paper-doc ${paper.path === current.path ? 'active' : ''}`}
-                  onClick={() => setActivePath(paper.path)}
-                  title={paper.abs}
-                >
-                  <span className="paper-doc-number">{String(index + 1).padStart(2, '0')}</span>
-                  <span className="paper-doc-copy">
+        <div className="papers-shell">
+          <aside className="papers-rail" aria-label="产物与编译">
+            <section className="rail-block">
+              <div className="rail-head"><span>产物</span><b>{papers.length}</b></div>
+              <div className="rail-docs" role="tablist">
+                {papers.map((paper) => (
+                  <button
+                    key={paper.path}
+                    type="button"
+                    role="tab"
+                    aria-selected={paper.path === current.path}
+                    className={'rail-doc' + (paper.path === current.path ? ' is-on' : '')}
+                    onClick={() => setActivePath(paper.path)}
+                    title={paper.abs}
+                  >
                     <strong>{paper.label}</strong>
                     <code>{paper.path}</code>
                     <small className={paper.exists ? 'is-ready' : 'is-missing'}>
-                      {paper.exists ? `${formatBytes(paper.size)} · ${formatTime(paper.mtime)}` : '文件不存在，请先编译'}
+                      {paper.exists ? `${paper.pages || '?'} 页 · ${formatBytes(paper.size)}` : '未生成'}
                     </small>
+                  </button>
+                ))}
+              </div>
+            </section>
+
+            <details className="rail-block rail-fold" open={false}>
+              <summary>
+                编译环境
+                {doctor && (
+                  <span className={doctor.ok ? 'rail-dot is-ok' : 'rail-dot is-bad'}>
+                    {doctor.ok ? '就绪' : '缺件'}
                   </span>
-                </button>
+                )}
+              </summary>
+              <div className="rail-toolchain">
+                {(doctor?.checks || []).map((check) => (
+                  <span key={check.name} className={check.ok ? 'is-ok' : 'is-bad'}
+                    title={check.ok ? check.version : check.hint}>
+                    {check.name}{check.ok ? '' : ' ✕'}
+                  </span>
+                ))}
+                {doctor && !doctor.ok && (
+                  <p>{doctor.checks.find((check) => !check.ok)?.hint || doctor.error}</p>
+                )}
+              </div>
+            </details>
+
+            <details className="rail-block rail-fold" open>
+              <summary>
+                变体与编译
+                <span className="rail-note">{core?.variants?.length || 0} 个</span>
+              </summary>
+              {coreError && <p className="rail-note">Core 未就绪：{coreError}</p>}
+              {!!core?.variants?.length && core.variants.map((variant) => (
+                <div className="rail-variant" key={`${variant.zone}-${variant.id}`}>
+                  <div>
+                    <strong>{variant.id}</strong>
+                    <span className="rail-note">{variant.zone === 'primary' ? '主' : variant.zone}</span>
+                  </div>
+                  <div className="rail-variant-actions">
+                    <button type="button" onClick={() => startBuild(variant.id, 'pdfs')} disabled={!!building}>
+                      {building === `${variant.id}:pdfs` ? '…' : 'PDF'}
+                    </button>
+                    <button type="button" onClick={() => startBuild(variant.id, 'pngs')} disabled={!!building}>
+                      {building === `${variant.id}:pngs` ? '…' : 'PNG'}
+                    </button>
+                  </div>
+                </div>
               ))}
-            </div>
-            <div className="papers-source">
-              <span>配置来源</span>
-              <code title={data.board_md}>{data.board_md}</code>
-              <small>只读白名单 · 不会改写论文或 Board 配置</small>
-            </div>
+              {!core?.variants?.length && !coreError && (
+                <p className="rail-note">还没有 variants/primary/&lt;name&gt;/main*.tex。</p>
+              )}
+              {job && (
+                <div className={'rail-job is-' + job.status}>
+                  <div>
+                    <span>{job.status === 'running' ? '编译中' : job.status === 'ok' ? '完成' : '失败'}</span>
+                    <button type="button" onClick={() => setJob(null)}>收起</button>
+                  </div>
+                  <pre>{job.log || '等待编译器输出…'}</pre>
+                </div>
+              )}
+            </details>
+
+            <p className="rail-note rail-foot">
+              最近编译 {formatTime(current.mtime)} · 只读白名单
+            </p>
           </aside>
 
-          <div className="paper-stage">
+          <main className="paper-stage" ref={stageRef}>
             <div className="paper-stage-head">
-              <div>
-                <span className="papers-kicker">CURRENT PROOF</span>
+              <div className="paper-stage-id">
                 <h3>{current.label}</h3>
+                <code>{current.abs}</code>
               </div>
-              <div className="paper-stage-meta">
-                {current.exists && <span>最近编译 {formatTime(current.mtime)}</span>}
-                <button type="button" onClick={resetHeight} title="恢复阅读区默认高度">复位高度</button>
+              <div className="paper-view-tools">
+                <div className="paper-mode" role="tablist" aria-label="查看方式">
+                  <button type="button" role="tab" aria-selected={mode === 'image'}
+                    className={mode === 'image' ? 'is-on' : ''} onClick={() => setMode('image')}>图片</button>
+                  <button type="button" role="tab" aria-selected={mode === 'pdf'}
+                    className={mode === 'pdf' ? 'is-on' : ''} onClick={() => setMode('pdf')}>PDF</button>
+                  <button type="button" role="tab" aria-selected={mode === 'diff'}
+                    className={mode === 'diff' ? 'is-on' : ''} onClick={() => setMode('diff')}>差异</button>
+                </div>
+                {mode === 'image' && (
+                  <div className="paper-zoom">
+                    <button type="button" onClick={() => setZoom((value) => Math.max(50, value - 10))}>−</button>
+                    <span>{zoom}%</span>
+                    <button type="button" onClick={() => setZoom((value) => Math.min(220, value + 10))}>＋</button>
+                  </div>
+                )}
               </div>
             </div>
-            <div className="paper-pathline">
-              <code>{current.abs}</code>
-              {loading && <span>正在核对最新产物…</span>}
-            </div>
+
             {current.exists ? (
-              <div
-                ref={frameShell}
-                className="paper-frame-shell"
-                style={{ height: viewerHeight }}
-                title="拖动底边可调整阅读高度"
-              >
-                <PdfFrame key={`${current.path}-${current.mtime}-${revision}`} paper={current} revision={revision} />
+              <div className="paper-viewport">
+                {mode === 'diff' ? (
+                  <div className="paper-diff-wrap">
+                    <PapersDiff papers={papers} />
+                  </div>
+                ) : mode === 'image' ? (
+                  <div className="paper-image-wrap">
+                    <img
+                      key={`${current.path}-${current.mtime}-${page}-${revision}`}
+                      className="paper-page-image"
+                      style={{ width: `${zoom}%` }}
+                      src={pageUrl(current, page)}
+                      alt={`${current.label} 第 ${page} 页`}
+                    />
+                  </div>
+                ) : (
+                  <iframe
+                    key={`${current.path}-${current.mtime}-${revision}`}
+                    className="paper-frame"
+                    title={`${current.label} PDF`}
+                    src={fileUrl(current, revision)}
+                  />
+                )}
               </div>
             ) : (
               <div className="paper-missing">
-                <span className="papers-kicker">PROOF NOT FOUND</span>
                 <h3>这份 PDF 还没有生成</h3>
                 <p>预期位置：<code>{current.abs}</code></p>
-                <p>完成编译后点击「刷新产物」，无需重启 Board。</p>
-                <button type="button" onClick={refresh} disabled={loading}>重新检查</button>
+                <p>在左侧「变体与编译」里编译，然后点「刷新」。</p>
               </div>
             )}
-            <div className="paper-stage-foot">
-              <span>拖动阅读区底边调整高度</span>
-              <span>{current.exists ? `${formatBytes(current.size)} · PDF` : '等待编译产物'}</span>
-            </div>
-          </div>
+
+            {current.exists && mode === 'image' && (
+              <footer className="paper-stage-foot">
+                <PageStrip pages={pages} page={page} picked={picked} onPick={pickPage} />
+                <div className="paper-page-actions">
+                  <div className="paper-pager">
+                    <button type="button" onClick={() => goTo(page - 1)} disabled={page <= 1}>◀</button>
+                    <input
+                      type="number"
+                      min="1"
+                      max={pages || 1}
+                      value={page}
+                      aria-label="跳到页码"
+                      onChange={(event) => goTo(Number(event.target.value))}
+                    />
+                    <span>/ {pages || '?'}</span>
+                    <button type="button" onClick={() => goTo(page + 1)} disabled={!!pages && page >= pages}>▶</button>
+                  </div>
+                  <button type="button" className="paper-copy" onClick={copyImage}>
+                    复制{selection.length > 1 ? ` ${selection.length} 页` : '本页'}图片
+                  </button>
+                  <button type="button" onClick={copyLocation}>复制位置</button>
+                  <button type="button" onClick={downloadPage}>下载 PNG</button>
+                  <button type="button" className="paper-copy" onClick={openDraft}>就此页建卡</button>
+                </div>
+                {draft && (
+                  <div className="paper-cardform">
+                    <input
+                      value={draft.title}
+                      aria-label="卡片标题"
+                      onChange={(event) => setDraft({ ...draft, title: event.target.value })}
+                    />
+                    <textarea
+                      value={draft.body}
+                      aria-label="卡片正文"
+                      placeholder="看到什么、想怎么改；细节可以之后补。"
+                      onChange={(event) => setDraft({ ...draft, body: event.target.value })}
+                    />
+                    <div className="paper-cardform-actions">
+                      <span className="rail-note">会带上 <code>{current.path} p{page}</code></span>
+                      <button type="button" onClick={() => setDraft(null)}>取消</button>
+                      <button type="button" className="paper-copy" disabled={saving || !draft.title.trim()}
+                        onClick={saveDraft}>{saving ? '保存中…' : '建卡'}</button>
+                    </div>
+                  </div>
+                )}
+              </footer>
+            )}
+          </main>
         </div>
       )}
+
+      {toast && <div className="papers-toast" role="status">{toast}</div>}
     </section>
   )
 }
