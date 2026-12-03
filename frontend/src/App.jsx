@@ -32,10 +32,8 @@ const STATUS_COLUMNS = [
 // 顶层导航: 各视图是独立页面,互不堆砌
 const NAV_VIEWS = [
   ['board', '看板', 'Board'],
-  ['today', '今日', 'Today'],
   ['knowledge', '共识文档', 'Consensus'],
   ['decisions', '决策', 'Decisions'],
-  ['pomodoro', '番茄钟', 'Pomodoro'],
   ['search', '检索', 'Search'],
   ['papers', '论文', 'Papers'],
   ['review', '审稿', 'Review'],
@@ -2774,7 +2772,8 @@ export default function App() {
   // 卡片上的番茄钟按钮: 以 25 分钟开始并绑定该卡(状态 todo → doing),通知 FocusPanel 重新拉取
   const startPomo = (id) => {
     api.focusStart({ issue_id: id, minutes: 25 })
-      .then(() => { setPomoEpoch((e) => e + 1); refresh() })
+      // 番茄钟已经搬进 Focus 插件；从卡片点 ▶ 要跟过去，否则计时在后台跑、人看不见。
+      .then(() => { setPomoEpoch((e) => e + 1); setView('plugin:focus'); refresh() })
       .then(() => notify(`#${id} 番茄钟已开始`))
       .catch((e) => setError(e.message))
   }
