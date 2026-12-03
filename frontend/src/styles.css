@@ -1576,8 +1576,13 @@ button.fold-all { font-family: var(--serif); font-size: 12px; padding: 4px 10px;
 
 /* 触屏没有 hover: 卡片右上角的小工具(选入/MD/复制)必须常显, 否则手机上点不到 */
 @media (hover: none) {
-  .card-tools { opacity: 1; }
-  .card-title { padding-right: 62px; }
+  /* 触屏没有 hover: 三个工具实际约 100px，叠加在 250px 列上会压住标题。
+     让工具独占一行右对齐，标题恢复整行宽度。 */
+  .card-tools {
+    position: static; opacity: 1; justify-content: flex-end;
+    margin: -3px -2px 3px 0;
+  }
+  .card-title { padding-right: 0; }
   button.tool { padding: 0 8px; line-height: 22px; font-size: 11px; }
 }
 
