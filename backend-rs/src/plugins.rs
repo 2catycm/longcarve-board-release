@@ -1,6 +1,6 @@
 //! Board transport for the host's LongCarve plugin catalog.
 use crate::handlers::AppError;
-use axum::{Json, http::HeaderMap};
+use axum::{Json, extract::Path, http::HeaderMap};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{process::Stdio, time::Duration};
@@ -67,6 +67,20 @@ pub async fn refresh() -> Result<Json<Value>, AppError> {
     invoke(&["refresh"], None).await
 }
 
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 63
+        && id.as_bytes()[0].is_ascii_lowercase()
+        && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+pub async fn plan(Path(id): Path<String>) -> Result<Json<Value>, AppError> {
+    if !valid_id(&id) {
+        return Err(AppError::new(400, "Invalid plugin ID."));
+    }
+    invoke(&["plan", &id], None).await
+}
+
 #[derive(Deserialize)]
 pub struct InstallRequest {
     id: String,
@@ -77,9 +91,7 @@ pub async fn install(headers: HeaderMap, Json(request): Json<InstallRequest>) ->
     if !trusted_origin(&headers) {
         return Err(AppError::new(403, "Install from a loopback browser or the configured HTTPS origin."));
     }
-    if request.id.is_empty() || request.id.len() > 63
-        || !request.id.as_bytes()[0].is_ascii_lowercase()
-        || !request.id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    if !valid_id(&request.id)
         || request.token.len() != 32
         || !request.token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
     {

@@ -2948,7 +2948,7 @@ export default function App() {
           ))}
         </nav>
         {/* 审稿视图自带目标横幅与进度,隐藏看板专属状态控件,让 rebuttal 目标占据首屏 */}
-        {view !== 'review' && (<>
+        {view !== 'review' && view !== 'plugins' && (<>
         <button
           className={`dev-toggle ${showDev ? 'on' : ''}`}
           title={NEED_HINT.dev}

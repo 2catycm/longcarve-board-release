@@ -8,6 +8,16 @@ async function request(path, options) {
   return data
 }
 
+const kindLabels = {
+  workflow: '工作流',
+  service: '服务',
+  tool: '工具',
+  knowledge: '资料',
+  template: '模板',
+}
+
+const actionLabels = { keep: '保留', enable: '启用固定版本', register: '登记并检出' }
+
 const statusLabels = {
   available: '可安装',
   enabled: '已启用',
@@ -20,9 +30,11 @@ export default function PluginStore() {
   const [busy, setBusy] = useState('')
   const [selected, setSelected] = useState(null)
   const [token, setToken] = useState('')
+  const [plan, setPlan] = useState(null)
+  const [kind, setKind] = useState('')
   const [query, setQuery] = useState('')
   const secure = window.isSecureContext
-  const plugins = catalog?.plugins.filter((plugin) => [
+  const plugins = catalog?.plugins.filter((plugin) => (!kind || plugin.kind === kind) && [
     plugin.id, plugin.title, plugin.repository, plugin.summary, ...plugin.capabilities,
   ].some((value) => value.toLowerCase().includes(query.trim().toLowerCase())))
 
@@ -44,6 +56,19 @@ export default function PluginStore() {
   }
 
   useEffect(() => { void load(true) }, [])
+
+  async function preview(plugin) {
+    setBusy(plugin.id)
+    setError('')
+    try {
+      setPlan(await request(`/api/plugins/${encodeURIComponent(plugin.id)}/plan`))
+      setSelected(plugin)
+    } catch (problem) {
+      setError(problem.message)
+    } finally {
+      setBusy('')
+    }
+  }
 
   async function install(event) {
     event.preventDefault()
@@ -82,17 +107,37 @@ export default function PluginStore() {
       {selected && (
         <form className="plugin-install" onSubmit={install}>
           <strong>安装 {selected.title}</strong>
-          <label>在项目主机运行 <code>make plugin-token</code>，输入生成的安装码。
-            <input type="password" required autoComplete="off" value={token} onChange={(event) => setToken(event.target.value)} />
-          </label>
-          <button className="nav-tab" disabled={!!busy}>确认安装</button>
-          <button className="nav-tab" type="button" disabled={!!busy} onClick={() => { setSelected(null); setToken('') }}>取消</button>
+          <ol>
+            {plan.steps.map((step) => (
+              <li key={step.id}>
+                {actionLabels[step.action]} <code>{step.path}</code>
+                {' · '}<a href={`https://github.com/${step.repository}/commit/${step.revision}`} target="_blank" rel="noreferrer">{step.revision.slice(0, 8)}</a>
+              </li>
+            ))}
+          </ol>
+          {secure ? (
+            <>
+              <label>在项目主机运行 <code>make plugin-token</code>，输入生成的安装码。
+                <input type="password" required autoComplete="off" value={token} onChange={(event) => setToken(event.target.value)} />
+              </label>
+              <button className="nav-tab" disabled={!!busy}>确认安装</button>
+            </>
+          ) : <p><code>make plugin-install PLUGIN={selected.id}</code></p>}
+          <button className="nav-tab" type="button" disabled={!!busy} onClick={() => { setSelected(null); setToken('') }}>关闭计划</button>
         </form>
       )}
       {catalog && (
-        <label className="plugin-search">搜索插件
-          <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="名称、功能或 GitHub 仓库" />
-        </label>
+        <div className="plugin-search">
+          <label>搜索插件
+            <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="名称、功能或 GitHub 仓库" />
+          </label>
+          <label>类型
+            <select value={kind} onChange={(event) => setKind(event.target.value)}>
+              <option value="">全部</option>
+              {Object.entries(kindLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+            </select>
+          </label>
+        </div>
       )}
       {catalog && plugins.length === 0 && <p>没有匹配的插件。</p>}
       <ul className="plugin-list">
@@ -100,17 +145,15 @@ export default function PluginStore() {
           <li key={plugin.id}>
             <div className="plugin-meta">
               <h3>{plugin.title}</h3>
-              <span>{statusLabels[plugin.state] || plugin.state}</span>
+              <span>{kindLabels[plugin.kind]} · {plugin.compatible ? statusLabels[plugin.state] : '需要新版宿主'}</span>
             </div>
             <p>{plugin.summary}</p>
             <p><a href={`https://github.com/${plugin.repository}`} target="_blank" rel="noreferrer">{plugin.repository}</a>
               {' · '}<code>{(plugin.pinned_revision || plugin.revision).slice(0, 8)}</code></p>
             {!!plugin.capabilities.length && <small>{plugin.capabilities.join(' · ')}</small>}
             {plugin.update_available && <small>目录版本 {plugin.revision.slice(0, 8)} 可供评估，项目继续使用当前固定版本。</small>}
-            {plugin.state === 'available' && (
-              secure
-                ? <button className="nav-tab" disabled={!!busy || !!selected} onClick={() => setSelected(plugin)}>安装</button>
-                : <code className="plugin-command">make plugin-install PLUGIN={plugin.id}</code>
+            {plugin.state === 'available' && plugin.compatible && (
+              <button className="nav-tab" disabled={!!busy || !!selected} onClick={() => preview(plugin)}>查看安装计划</button>
             )}
           </li>
         ))}

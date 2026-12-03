@@ -11,3 +11,6 @@
 .plugin-error { color: var(--red, #9c2727); }
 .plugin-search { display: block; margin: 1rem 0; }
 .plugin-search input { margin-left: .6rem; width: min(20rem, 75%); }
+
+.plugin-search { display: flex; flex-wrap: wrap; gap: .75rem; }
+.plugin-search select { margin-left: .6rem; }

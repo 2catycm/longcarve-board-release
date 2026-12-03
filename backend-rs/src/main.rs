@@ -216,6 +216,7 @@ async fn main() {
         .route("/api/conflicts/resolve", post(handlers::resolve_conflict))
         // 论文预览保持 88 已验证的只读白名单实现。
         .route("/api/plugins", get(plugins::list))
+        .route("/api/plugins/{id}/plan", get(plugins::plan))
         .route("/api/plugins/refresh", post(plugins::refresh))
         .route("/api/plugins/install", post(plugins::install))
         .route("/api/papers", get(papers::list))
