@@ -154,6 +154,31 @@ fn options_of(decision: Option<&serde_yaml::Mapping>, body: &str) -> Vec<Value> 
             }
         }
     }
+    // 旧卡片的写法是「备选：甲；乙；丙」一行，读成 A/B/C 三个选项，
+    // 免得为了用新界面去重写一张已经拍过的卡。
+    if options.is_empty() {
+        for line in body.lines() {
+            let trimmed = line.trim().trim_start_matches('-').trim();
+            let Some(rest) = trimmed.strip_prefix("备选") else {
+                continue;
+            };
+            let rest = rest.trim_start_matches([':', '：']).trim();
+            for part in rest.split(['；', ';']) {
+                let label = part.trim().trim_end_matches(['。', '.']);
+                if label.is_empty() {
+                    continue;
+                }
+                let id = char::from(b'A' + options.len() as u8).to_string();
+                options.push(json!({ "id": id, "label": label, "tradeoff": "" }));
+                if options.len() == 4 {
+                    break;
+                }
+            }
+            if !options.is_empty() {
+                break;
+            }
+        }
+    }
     options
 }
 
@@ -446,6 +471,15 @@ mod tests {
         let options = options_of(Some(&decision), "## 选项\n- C 不该出现\n");
         assert_eq!(options.len(), 2);
         assert_eq!(options[0]["label"], "只读看板");
+    }
+
+    #[test]
+    fn legacy_alternatives_line_becomes_abcd() {
+        let body = "问题：报哪些结果？\n备选：只报已完成且可复现的结果；未完成部分写成计划。\n";
+        let options = options_of(None, body);
+        assert_eq!(options.len(), 2);
+        assert_eq!(options[0]["id"], "A");
+        assert_eq!(options[1]["label"], "未完成部分写成计划");
     }
 
     #[test]
