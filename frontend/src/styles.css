@@ -841,7 +841,6 @@ a:hover { color: var(--red); }
   width: 8px; height: 8px; border-radius: 50%;
   background: var(--blue); flex: none; display: inline-block; margin-right: 4px;
 }
-.ws-dot-iraser-lab { background: var(--purple); }
 
 
 .new-issue-bar {

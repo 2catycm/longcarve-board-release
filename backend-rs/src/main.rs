@@ -207,7 +207,7 @@ async fn main() {
         .route("/api/issues/{id}/similar", get(handlers::similar_issues))
         // 看板自身的抬头 / 副标 / 来源排序 / 外部论文关键词(读 BOARD.md)
         .route("/api/board", get(handlers::board))
-        // AI 配置、关联项目联邦、编号冲突修复: IRASER 的非侵入式补充能力。
+        // 项目增强能力：AI 配置、关联项目导航和编号冲突修复。
         .route(
             "/api/ai-config",
             get(handlers::get_ai_config).put(handlers::put_ai_config),
