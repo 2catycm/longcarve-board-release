@@ -16,8 +16,8 @@ import PapersWorkspace from './papers/PapersWorkspace.jsx'
 import SearchView from './search/SearchView.jsx'
 // skill 包原文(?raw = 打包时把文件内容内联进来)。「文档」页给人看、给 agent 下载,
 // 内容始终跟仓库里那两份真实文件一致,不另抄一份免得两边漂移。
-import SKILL_MD from '../../../.claude/skills/revision-board-cards/SKILL.md?raw'
-import BOARD_CARD_PY from '../../../.claude/skills/revision-board-cards/board_card.py?raw'
+import SKILL_MD from '../../docs/card-skill/SKILL.md?raw'
+import BOARD_CARD_PY from '../../docs/card-skill/board_card.py?raw'
 
 const STATUS_COLUMNS = [
   ['todo', '待办', 'To Do'],
@@ -2321,6 +2321,12 @@ function DocsView({ notify }) {
 }
 
 export default function App() {
+  const [ws, setWs] = useState({
+    name: 'local',
+    apiBase: '',
+    readOnly: false,
+    title: '',
+  })
   // 最小 hash 深链: #/review 直落审稿工作台,#/papers 直落论文预览;锚点/query 参数由模块解析
   const [view, setView] = useState(() => {
     if (location.hash.startsWith('#/review')) return 'review'
@@ -2864,7 +2870,7 @@ export default function App() {
     <div className="app">
       <SyncBar notify={notify} />
       <ConflictBanner conflicts={stats?.id_conflicts || []} refresh={refresh} notify={notify} />
-      {readOnly && (
+      {ws.readOnly && (
         <div className="readonly-bar" role="status">
           正在只读浏览关联项目「{ws.title || ws.name}」 —— 建卡/改卡/打钩已禁用。
           在顶部切换器点「✎ 可编辑」解锁,或「本项目」切回。

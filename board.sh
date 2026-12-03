@@ -5,7 +5,9 @@ set -eu
 
 BOARD_DIR="$(cd "$(dirname "$0")" && pwd)"
 FRONTEND_DIR="$BOARD_DIR/frontend"
-API="http://127.0.0.1:8787"
+API_PORT="${BOARD_PORT:-8787}"
+WEB_PORT="${FRONTEND_PORT:-5188}"
+API="http://127.0.0.1:$API_PORT"
 LOG_DIR="$BOARD_DIR/.logs"
 
 # 后端只有一套: backend-rs(axum,带缓存与索引,
@@ -25,8 +27,6 @@ fi
 
 # 监听地址: 默认 0.0.0.0(局域网可访问); 只想本机访问时 BOARD_HOST=127.0.0.1 ./board.sh up
 HOST="${BOARD_HOST:-0.0.0.0}"
-API_PORT=8787
-WEB_PORT=5188
 
 # 本机第一个全局 IPv4, 仅用于打印可分享的地址
 lan_ip() {
@@ -40,7 +40,7 @@ api_alive() {
 # 端口 8787 上现在跑的是不是 board-rs(给人一个明确口径:
 # 端口被别的东西占了时,status 会说 unknown 而不是假装后端在跑)
 running_backend() {
-    if ss -ltnp 2>/dev/null | grep ":8787 " | grep -q "board-rs"; then
+    if ss -ltnp 2>/dev/null | grep ":$API_PORT " | grep -q "board-rs"; then
         echo "rust"
     else
         echo "unknown"
