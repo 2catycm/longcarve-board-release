@@ -16,7 +16,17 @@ LOG_DIR="$BOARD_DIR/.logs"
 # 新功能只改 Rust,别再去动归档那份。
 ARCHIVE_DIR="$BOARD_DIR/deprecated/backend_python_20260926"
 RS_DIR="$BOARD_DIR/backend-rs"
-RS_BIN="$RS_DIR/target/release/board-rs"
+
+# 共享机器上不同发行版的 glibc 不同，不能共用一个 release 二进制；按
+# hostname + glibc 版本分目录编译，各机器互不覆盖。
+host_key() {
+    host=$(hostname 2>/dev/null || echo host)
+    libc=$(getconf GNU_LIBC_VERSION 2>/dev/null || echo unknown-libc)
+    printf '%s' "$host-$libc" | tr -cs 'A-Za-z0-9._-' '-'
+}
+RS_TARGET_DIR="${LONGCARVE_BOARD_TARGET_DIR:-$RS_DIR/target/by-host/$(host_key)}"
+RS_BIN="$RS_TARGET_DIR/release/board-rs"
+WEB_MODE="${BOARD_WEB_MODE:-dev}"
 
 # 老脚本/老文档里还在写 BOARD_BACKEND=python:别让它静默失效,把话说清楚。
 if [ "${BOARD_BACKEND:-rust}" != "rust" ]; then
@@ -34,7 +44,25 @@ lan_ip() {
 }
 
 api_alive() {
-    curl -s --max-time 2 "$API/api/stats" >/dev/null 2>&1
+    curl -fsS --max-time 2 "$API/api/stats" >/dev/null 2>&1
+}
+
+port_busy() {
+    port="$1"
+    if command -v ss >/dev/null 2>&1; then
+        ss -ltn 2>/dev/null | awk -v p=":$port" '$4 ~ p"$" {found=1} END {exit !found}'
+    else
+        lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1
+    fi
+}
+
+port_hint() {
+    candidate=8800
+    while [ "$candidate" -lt 8900 ]; do
+        port_busy "$candidate" || { echo "$candidate"; return 0; }
+        candidate=$((candidate + 1))
+    done
+    echo "no-free-port"
 }
 
 # 端口 8787 上现在跑的是不是 board-rs(给人一个明确口径:
@@ -78,6 +106,11 @@ backend_up() {
         echo "backend: already running at $API ($(running_backend))"
         return 0
     fi
+    if port_busy "$API_PORT"; then
+        echo "backend: port $API_PORT is already in use by another process." >&2
+        echo "         retry with: BOARD_PORT=$(port_hint) ./board.sh up" >&2
+        return 1
+    fi
     rust_up
 }
 
@@ -88,6 +121,7 @@ rust_up() {
         echo "backend: 编译 Rust 后端(release,首次 1-2 分钟)..."
         PATH="$HOME/.cargo/bin:$PATH"
         export PATH
+        export CARGO_TARGET_DIR="$RS_TARGET_DIR"
         # 没有第二套可回退了(Python 版已归档):编译失败就直接失败,
         # 别悄悄起一个行为可能不一致的旧实现。
         if ! (cd "$RS_DIR" && cargo build --release); then
@@ -118,6 +152,11 @@ frontend_up() {
         echo "frontend: already running at http://127.0.0.1:$WEB_PORT"
         return 0
     fi
+    if port_busy "$WEB_PORT"; then
+        echo "frontend: port $WEB_PORT is already in use by another process." >&2
+        echo "          retry with: FRONTEND_PORT=$(port_hint) ./board.sh up" >&2
+        return 1
+    fi
     [ -d "$FRONTEND_DIR/node_modules" ] || ( cd "$FRONTEND_DIR" && npm ci --no-audit --no-fund )
     mkdir -p "$LOG_DIR"
     # IDE 会话会通过 NODE_OPTIONS 注入 safe-delete shim,把 fs.rm 改成"移到回收站"。
@@ -125,9 +164,16 @@ frontend_up() {
     # /tmp/codebuddy-safe-delete-bulk 是多用户机器上别人建的目录,常不可写(EACCES),
     # 于是抛异常直接打死 Vite 主进程 -> 5188 掉线(2026-09-25 加 react-query 时实测)。
     # 常驻 dev server 不需要这种会话级的删除保护,对它单独关掉;后端是 Rust,不受影响。
-    ( cd "$FRONTEND_DIR"; CODEBUDDY_SAFE_DELETE_ENABLED=0 \
-        nohup "$FRONTEND_DIR/node_modules/.bin/vite" --port "$WEB_PORT" --host "$HOST" --strictPort \
-        >"$LOG_DIR/frontend.log" 2>&1 & echo $! > "$LOG_DIR/frontend.pid" )
+    if [ "$WEB_MODE" = "preview" ]; then
+        ( cd "$FRONTEND_DIR" && npm run build >/dev/null )
+        ( cd "$FRONTEND_DIR"; CODEBUDDY_SAFE_DELETE_ENABLED=0 \
+            nohup "$FRONTEND_DIR/node_modules/.bin/vite" preview --port "$WEB_PORT" --host "$HOST" --strictPort \
+            >"$LOG_DIR/frontend.log" 2>&1 & echo $! > "$LOG_DIR/frontend.pid" )
+    else
+        ( cd "$FRONTEND_DIR"; CODEBUDDY_SAFE_DELETE_ENABLED=0 \
+            nohup "$FRONTEND_DIR/node_modules/.bin/vite" --port "$WEB_PORT" --host "$HOST" --strictPort \
+            >"$LOG_DIR/frontend.log" 2>&1 & echo $! > "$LOG_DIR/frontend.pid" )
+    fi
     echo "frontend: starting, listening on $HOST:$WEB_PORT (log: $LOG_DIR/frontend.log)"
     [ "$HOST" = "127.0.0.1" ] || echo "frontend: LAN -> http://$(lan_ip):$WEB_PORT"
 }

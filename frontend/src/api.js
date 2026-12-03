@@ -77,7 +77,8 @@ export function makeApi(base = '') {
 
   return {
   // ---- 读(由 TanStack Query 缓存,这里的超时只兜底) ----
-  listIssues: (params = {}) => get(`/api/issues?${qs(params)}`),
+  // 大项目/弱网下 1.5MB 列表可能超过默认 15s, 与后端 preview 一起放宽。
+  listIssues: (params = {}) => get(`/api/issues?${qs(params)}`, { timeout: 120000 }),
   getIssue: (id) => get(`/api/issues/${id}`),
   rawIssue: (id) => get(`/api/issues/${id}/raw`),
   groups: () => get('/api/groups'),

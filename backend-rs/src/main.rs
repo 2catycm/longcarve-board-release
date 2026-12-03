@@ -28,6 +28,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::routing::{delete, get, post};
+use tower_http::compression::CompressionLayer;
 use tower_http::cors::CorsLayer;
 
 use handlers::AppState;
@@ -243,6 +244,7 @@ async fn main() {
         .route("/api/focus/note", post(handlers::add_note))
         .route("/api/focus/assign", post(handlers::assign_focus))
         .with_state(state)
+        .layer(CompressionLayer::new())
         .layer(CorsLayer::permissive());
 
     let addr = format!("{}:{}", host, port);

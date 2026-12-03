@@ -34,6 +34,16 @@ export default defineConfig({
       '/api': apiProxy,
     },
   },
+  // 生产预览: 服务构建好的 dist, 弱网/公网比 dev 逐模块加载稳定。
+  // CLI 的 --host/--port 会覆盖这里的默认值。
+  preview: {
+    port: Number(process.env.FRONTEND_PORT) || 5188,
+    fs: { allow: [boardRoot] },
+    allowedHosts: true,
+    proxy: {
+      '/api': apiProxy,
+    },
+  },
   // mermaid(甘特图)间接依赖 dayjs;某些 node/vite 组合下预构建扫描解析不到它,
   // 显式列进来让 vite 走正常依赖预构建,别在 scan 阶段就报错。
   optimizeDeps: {
