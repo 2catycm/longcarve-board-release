@@ -20,7 +20,11 @@ export default function PluginStore() {
   const [busy, setBusy] = useState('')
   const [selected, setSelected] = useState(null)
   const [token, setToken] = useState('')
+  const [query, setQuery] = useState('')
   const secure = window.isSecureContext
+  const plugins = catalog?.plugins.filter((plugin) => [
+    plugin.id, plugin.title, plugin.repository, plugin.summary, ...plugin.capabilities,
+  ].some((value) => value.toLowerCase().includes(query.trim().toLowerCase())))
 
   async function load(refresh = false) {
     setBusy(refresh ? 'refresh' : 'load')
@@ -85,8 +89,14 @@ export default function PluginStore() {
           <button className="nav-tab" type="button" disabled={!!busy} onClick={() => { setSelected(null); setToken('') }}>取消</button>
         </form>
       )}
+      {catalog && (
+        <label className="plugin-search">搜索插件
+          <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="名称、功能或 GitHub 仓库" />
+        </label>
+      )}
+      {catalog && plugins.length === 0 && <p>没有匹配的插件。</p>}
       <ul className="plugin-list">
-        {catalog?.plugins.map((plugin) => (
+        {plugins?.map((plugin) => (
           <li key={plugin.id}>
             <div className="plugin-meta">
               <h3>{plugin.title}</h3>
