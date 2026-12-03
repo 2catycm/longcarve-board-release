@@ -107,8 +107,13 @@ backend_up() {
         return 0
     fi
     if port_busy "$API_PORT"; then
-        echo "backend: port $API_PORT is already in use by another process." >&2
-        echo "         retry with: BOARD_PORT=$(port_hint) ./board.sh up" >&2
+        if [ "$(running_backend)" = "rust" ]; then
+            echo "backend: board-rs is listening on $API_PORT but /api/stats is unhealthy." >&2
+            echo "         check $LOG_DIR/backend.log, or ./board.sh restart-api" >&2
+        else
+            echo "backend: port $API_PORT is already in use by another process." >&2
+            echo "         retry with: BOARD_PORT=$(port_hint) ./board.sh up" >&2
+        fi
         return 1
     fi
     rust_up
