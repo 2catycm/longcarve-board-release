@@ -11,9 +11,16 @@ const kinds = {
   template: '模板',
 }
 const actions = { keep: '保留', enable: '启用固定版本', register: '登记并检出' }
-const states = { available: '可安装', enabled: '已启用', modified: '本地版本不同' }
 const sources = { github: 'GitHub', npm: 'npm' }
 const catalogKey = ['plugins', 'catalog']
+
+const statusFilters = [
+  ['all', '全部'],
+  ['updates', '可更新'],
+  ['enabled', '已启用'],
+  ['available', '可安装'],
+  ['docs', '资料/模板'],
+]
 
 function request(method, path, body, options = {}) {
   // Installation credentials must always stay on the current board origin.
@@ -63,20 +70,54 @@ function Status({ kind, children }) {
   return <span className={'plugin-status plugin-status-' + kind}>{children}</span>
 }
 
+function versionOf(plugin) {
+  return plugin.version
+    || plugin.current_tag
+    || (plugin.pinned_revision || plugin.revision || '').slice(0, 8)
+    || ''
+}
+
+function sourceLabel(plugin) {
+  return plugin.community
+    ? (plugin.repository || sources[plugin.source] || '社区')
+    : (plugin.repository || plugin.id)
+}
+
+function statusOf(plugin) {
+  if (plugin.compatible === false) return { kind: 'attention', label: '需要新版宿主' }
+  if (plugin.update_available) return { kind: 'update', label: '可更新' }
+  return null
+}
+
 function CommunityMetrics({ plugin }) {
   const number = new Intl.NumberFormat('zh-CN')
   return (
     <div className="plugin-metrics">
       {Number.isFinite(plugin.stars) && <span><Icon name="star" />{number.format(plugin.stars)} stars</span>}
       {Number.isFinite(plugin.open_issues) && <span><Icon name="issue" />{number.format(plugin.open_issues)} 个未关闭事项</span>}
-      {plugin.version && <span>版本 <code>{plugin.version}</code></span>}
     </div>
   )
 }
 
 function PluginCard({ plugin, onOpen }) {
+  const community = !!plugin.community
+  const version = versionOf(plugin)
+  const updateState = statusOf(plugin)
+  const tags = (plugin.capabilities || []).slice(0, 3)
+  const extraTags = Math.max(0, (plugin.capabilities || []).length - tags.length)
+  const actionable = !community && plugin.compatible !== false && (plugin.update_available || plugin.state === 'available')
+  const actionLabel = community
+    ? '查看来源与说明'
+    : plugin.compatible === false
+      ? '查看兼容说明'
+      : plugin.update_available
+        ? '查看更新'
+        : plugin.state === 'available'
+          ? '查看安装计划'
+          : '查看详情'
+
   return (
-    <li className="plugin-entry">
+    <li className={'plugin-entry' + (plugin.update_available ? ' has-update' : '')}>
       <button
         className="plugin-entry-button"
         type="button"
@@ -84,33 +125,77 @@ function PluginCard({ plugin, onOpen }) {
         aria-label={'查看 ' + plugin.title}
       >
         <span className="plugin-entry-icon"><Icon name={plugin.kind || 'repository'} size={22} /></span>
-        <span className="plugin-entry-content">
-          <span className="plugin-entry-title">{plugin.title}</span>
-          <span className="plugin-entry-source">{plugin.repository || plugin.id}</span>
+        <span className="plugin-entry-heading">
+          <span className="plugin-entry-title-row">
+            <span className="plugin-entry-title">{plugin.title}</span>
+            <Status kind={community ? 'community' : plugin.official === true ? 'official' : 'registered'}>
+              {community ? '社区' : plugin.official === true ? '官方' : '已收录'}
+            </Status>
+            {updateState && <Status kind={updateState.kind}>{updateState.label}</Status>}
+          </span>
+          <span className="plugin-entry-source">{sourceLabel(plugin)}</span>
         </span>
       </button>
       <p className="plugin-entry-summary">{plugin.summary || '发布者尚未提供简介。'}</p>
       <div className="plugin-entry-meta">
-        {plugin.community ? (
-          <>
-            <Status kind="community">社区{sources[plugin.source] ? ' / ' + sources[plugin.source] : ''}</Status>
-            <CommunityMetrics plugin={plugin} />
-          </>
-        ) : (
-          <>
-            <Status kind={plugin.official === true ? "official" : "registered"}>{plugin.official === true ? "官方" : "已收录"}</Status>
-            <Status kind={plugin.compatible === false ? 'attention' : plugin.update_available ? 'update' : plugin.state}>
-              {plugin.compatible === false ? '需要新版宿主' : plugin.update_available ? '可更新 ' + (plugin.latest?.tag || '') : states[plugin.state] || '可查看'}
-            </Status>
-            {kinds[plugin.kind] && <span>{kinds[plugin.kind]}</span>}
-          </>
+        <span className="plugin-entry-version">版本 <code>{version || '未标注'}</code></span>
+        <span>{kinds[plugin.kind] || '插件'}</span>
+        {community && Number.isFinite(plugin.stars) && (
+          <span className="plugin-entry-stat"><Icon name="star" size={13} />{new Intl.NumberFormat('zh-CN').format(plugin.stars)}</span>
+        )}
+        {community && Number.isFinite(plugin.open_issues) && (
+          <span className="plugin-entry-stat"><Icon name="issue" size={13} />{new Intl.NumberFormat('zh-CN').format(plugin.open_issues)} 事项</span>
         )}
       </div>
-      <button className="plugin-entry-action" type="button" onClick={onOpen}>
-        {plugin.community || plugin.update_available || plugin.state !== 'available' || plugin.compatible === false ? '查看详情' : '查看安装计划'}
+      {(tags.length > 0 || extraTags > 0) && (
+        <ul className="plugin-entry-tags" aria-label="能力标签">
+          {tags.map((capability) => <li key={capability}>{capability}</li>)}
+          {extraTags > 0 && <li>+{extraTags}</li>}
+        </ul>
+      )}
+      <button
+        className={'plugin-entry-action' + (actionable ? ' is-primary' : '')}
+        type="button"
+        onClick={onOpen}
+      >
+        <span>{actionLabel}</span>
         <Icon name="arrow" />
       </button>
     </li>
+  )
+}
+
+function UpdatePlanBody({ plan, update, mode, token, setToken, label, done, latest, onConfirm }) {
+  return (
+    <>
+      {plan.isPending && <p role="status">正在解析精确 tag 和依赖…</p>}
+      {plan.isError && <p className="plugin-notice plugin-notice-error" role="alert">{plan.error.message}</p>}
+      {plan.data && (
+        <>
+          <ol className="plugin-plan-steps">
+            {plan.data.steps.map((step) => (
+              <li key={step.id}>
+                <Status kind={step.action}>{actions[step.action] || step.action}</Status>
+                <code>{step.path}</code>
+                <code>{step.revision.slice(0, 8)}</code>
+              </li>
+            ))}
+          </ol>
+          {mode === 'read-only' && <p className="plugin-notice">更新需要在项目所在设备的可信看板中确认。</p>}
+          {update.isError && <p className="plugin-notice plugin-notice-error" role="alert">{update.error.message}</p>}
+          {!done && mode && mode !== 'read-only' && (
+            <form className="plugin-plan-confirm" onSubmit={(event) => { event.preventDefault(); onConfirm() }}>
+              {mode === 'code' && <label>更新授权码
+                <input type="password" placeholder="由项目管理员提供" value={token} onChange={(event) => setToken(event.target.value)} autoComplete="off" required />
+              </label>}
+              <button className="plugin-button plugin-button-primary" disabled={update.isPending || plan.isFetching} type="submit">
+                {update.isPending ? '正在更新…' : label + '到 ' + latest.tag}
+              </button>
+            </form>
+          )}
+        </>
+      )}
+    </>
   )
 }
 
@@ -141,60 +226,77 @@ function PluginUpdate({ plugin, mode, onUpdated, store = false, always = false }
       onUpdated(plugin)
     },
   })
-  if (!latest) {
-    return always ? (
-      <section className="plugin-update plugin-self-update" aria-label="插件商店版本">
-        <div className="plugin-plan-heading"><h4>插件商店</h4><Status kind="official">内置</Status></div>
-        <p>当前 Board 版本 <code>{(plugin.pinned_revision || plugin.revision).slice(0, 8)}</code>。点击“检查更新”读取最新发布。</p>
+
+  if (store) {
+    const current = plugin.current_tag || (plugin.pinned_revision || plugin.revision || '').slice(0, 8)
+    return (
+      <section className={'plugin-self-update' + (plugin.update_available ? ' has-update' : '')} aria-label="插件商店更新">
+        <div className="plugin-self-update-row">
+          <span className="plugin-self-update-icon"><Icon name={plugin.update_available ? 'refresh' : 'repository'} size={18} /></span>
+          <div className="plugin-self-update-copy">
+            <strong>{plugin.update_available ? '插件商店可更新' : '插件商店'}</strong>
+            <span>
+              当前 <code>{current || '未固定'}</code>
+              {plugin.update_available && latest
+                ? <> · 最新 <code>{latest.tag}</code></>
+                : latest ? ' · 已是最新' : ' · 内置版本'}
+            </span>
+          </div>
+          {plugin.update_available
+            ? <Status kind="update">可更新</Status>
+            : <Status kind="official">内置</Status>}
+          {plugin.update_available && !open && (
+            <button className="plugin-button" type="button" onClick={() => setOpen(true)}>查看更新计划</button>
+          )}
+          {!latest && <span className="plugin-self-update-hint">点击“检查更新”读取最新发布。</span>}
+        </div>
+        {open && plugin.update_available && latest && (
+          <div className="plugin-self-update-body">
+            <p>商店随 Board 发布。更新会先在临时 worktree 编译，成功后才切换源码并重启当前看板。</p>
+            <UpdatePlanBody
+              plan={plan}
+              update={update}
+              mode={mode}
+              token={token}
+              setToken={setToken}
+              label="确认更新"
+              done={done}
+              latest={latest}
+              onConfirm={() => update.mutate()}
+            />
+          </div>
+        )}
+        {done && <p className="plugin-notice plugin-notice-success" role="status"><Icon name="check" /> 商店已更新，看板正在重启；刷新页面后生效。</p>}
       </section>
-    ) : null
+    )
   }
-  if (!plugin.update_available && !always) return null
+
+  if (!latest || (!plugin.update_available && !always)) return null
   return (
-    <section className={'plugin-update' + (store ? ' plugin-self-update' : '')} aria-label={store ? '插件商店更新' : '插件更新'}>
+    <section className="plugin-update" aria-label="插件更新">
       <div className="plugin-plan-heading">
         <h4>可更新到 <code>{latest.tag}</code></h4>
         <Status kind="update">{latest.delivery === 'release' ? '正式发布' : 'Git tag'}</Status>
       </div>
-      <p>{plugin.update_available
-        ? (store
-          ? '商店随 Board 发布。更新会先在临时 worktree 编译，成功后才切换源码并重启当前看板。'
-          : '当前固定版本保持不变，确认后才检出新提交，并只暂存该插件的 gitlink。')
-        : '当前已是最新版本。'}</p>
+      <p>当前固定版本保持不变，确认后才检出新提交，并只暂存该插件的 gitlink。</p>
       <p>当前 <code>{(plugin.current_tag || (plugin.pinned_revision || '').slice(0, 8)) || '未固定'}</code> → 最新 <code>{latest.revision.slice(0, 8)}</code></p>
-      {plugin.update_available && !open && <button className="plugin-button" type="button" onClick={() => setOpen(true)}>查看更新计划</button>}
-      {open && !done && plugin.update_available && (
-        <>
-          {plan.isPending && <p role="status">正在解析精确 tag 和依赖…</p>}
-          {plan.isError && <p className="plugin-notice plugin-notice-error" role="alert">{plan.error.message}</p>}
-          {plan.data && (
-            <>
-              <ol className="plugin-plan-steps">
-                {plan.data.steps.map((step) => (
-                  <li key={step.id}>
-                    <Status kind={step.action}>{actions[step.action] || step.action}</Status>
-                    <code>{step.path}</code>
-                    <code>{step.revision.slice(0, 8)}</code>
-                  </li>
-                ))}
-              </ol>
-              {mode === 'read-only' && <p className="plugin-notice">更新需要在项目所在设备的可信看板中确认。</p>}
-              {update.isError && <p className="plugin-notice plugin-notice-error" role="alert">{update.error.message}</p>}
-              {mode && mode !== 'read-only' && (
-                <form className="plugin-plan-confirm" onSubmit={(event) => { event.preventDefault(); update.mutate() }}>
-                  {mode === 'code' && <label>更新授权码
-                    <input type="password" placeholder="由项目管理员提供" value={token} onChange={(event) => setToken(event.target.value)} autoComplete="off" required />
-                  </label>}
-                  <button className="plugin-button plugin-button-primary" disabled={update.isPending || plan.isFetching} type="submit">
-                    {update.isPending ? '正在更新…' : '确认更新到 ' + latest.tag}
-                  </button>
-                </form>
-              )}
-            </>
-          )}
-        </>
+      {plugin.update_available && !open && (
+        <button className="plugin-button" type="button" onClick={() => setOpen(true)}>查看更新计划</button>
       )}
-      {done && <p className="plugin-notice plugin-notice-success" role="status"><Icon name="check" /> {store ? '商店已更新，看板正在重启；刷新页面后生效。' : '已更新并暂存 gitlink；提交前请检查模块启动与构建。'}</p>}
+      {open && plugin.update_available && (
+        <UpdatePlanBody
+          plan={plan}
+          update={update}
+          mode={mode}
+          token={token}
+          setToken={setToken}
+          label="确认更新"
+          done={done}
+          latest={latest}
+          onConfirm={() => update.mutate()}
+        />
+      )}
+      {done && <p className="plugin-notice plugin-notice-success" role="status"><Icon name="check" /> 已更新并暂存 gitlink；提交前请检查模块启动与构建。</p>}
     </section>
   )
 }
@@ -230,7 +332,8 @@ function PluginDetails({ plugin, mode, installUrl, close, onInstalled, onUpdated
   }, [])
 
   const repository = plugin.community ? plugin.url : 'https://github.com/' + plugin.repository
-  const version = plugin.pinned_revision || plugin.revision
+  const version = plugin.version || plugin.pinned_revision || plugin.revision
+  const updateState = statusOf(plugin)
   const trustedUrl = (() => {
     try {
       const url = new URL(installUrl)
@@ -251,21 +354,32 @@ function PluginDetails({ plugin, mode, installUrl, close, onInstalled, onUpdated
     >
       <div className="plugin-detail-top">
         <span className="plugin-entry-icon"><Icon name={plugin.kind || 'repository'} size={24} /></span>
-        <div>
-          <h3 id="plugin-detail-title">{plugin.title}</h3>
-          {plugin.community
-            ? <Status kind="community">社区{sources[plugin.source] ? ' / ' + sources[plugin.source] : ''}</Status>
-            : <Status kind={plugin.official === true ? "official" : "registered"}>{plugin.official === true ? "官方" : "已收录"}</Status>}
+        <div className="plugin-detail-heading">
+          <div className="plugin-detail-title-row">
+            <h3 id="plugin-detail-title">{plugin.title}</h3>
+            <Status kind={plugin.community ? 'community' : plugin.official === true ? 'official' : 'registered'}>
+              {plugin.community ? '社区' : plugin.official === true ? '官方' : '已收录'}
+            </Status>
+            {updateState && <Status kind={updateState.kind}>{updateState.label}</Status>}
+          </div>
+          <span className="plugin-detail-kind">{kinds[plugin.kind] || '插件'}{plugin.source ? ' · ' + (sources[plugin.source] || plugin.source) : ''}</span>
         </div>
         <button className="plugin-icon-button" onClick={() => dialog.current.close()} disabled={install.isPending} type="button" aria-label="关闭详情" autoFocus>
           <Icon name="close" />
         </button>
       </div>
       <div className="plugin-detail-body">
-        <p>{plugin.summary || '发布者尚未提供简介。'}</p>
-        <p className="plugin-detail-source"><SourceLink url={repository}>
-          {plugin.repository || (plugin.source === 'npm' ? '查看 npm 包' : '查看发布仓库')}
-        </SourceLink>{version && <code>{version.slice(0, 8)}</code>}</p>
+        <p className="plugin-detail-summary">{plugin.summary || '发布者尚未提供简介。'}</p>
+        <dl className="plugin-detail-meta">
+          <dt>版本</dt>
+          <dd>{version ? <code>{version.slice(0, 8)}</code> : '未固定'}</dd>
+          <dt>来源</dt>
+          <dd><SourceLink url={repository}>
+            {plugin.repository || (plugin.source === 'npm' ? '查看 npm 包' : '查看发布仓库')}
+          </SourceLink></dd>
+          <dt>类型</dt>
+          <dd>{kinds[plugin.kind] || '插件'}{plugin.source ? ' · ' + (sources[plugin.source] || plugin.source) : ''}</dd>
+        </dl>
         {plugin.community ? (
           <>
             <CommunityMetrics plugin={plugin} />
@@ -331,9 +445,18 @@ function PluginDetails({ plugin, mode, installUrl, close, onInstalled, onUpdated
   )
 }
 
+function matchesStatus(plugin, filter) {
+  if (filter === 'updates') return !!plugin.update_available
+  if (filter === 'enabled') return plugin.state === 'enabled' || plugin.state === 'modified'
+  if (filter === 'available') return plugin.state === 'available' && plugin.compatible !== false
+  if (filter === 'docs') return plugin.kind === 'knowledge' || plugin.kind === 'template'
+  return true
+}
+
 export default function PluginStore() {
   const client = useQueryClient()
   const [tab, setTab] = useState('official')
+  const [statusFilter, setStatusFilter] = useState('all')
   const [query, setQuery] = useState('')
   const [publicQuery, setPublicQuery] = useState('')
   const [kind, setKind] = useState('')
@@ -390,16 +513,37 @@ export default function PluginStore() {
 
   const official = catalog.data?.plugins || []
   const storePlugin = official.find(({ id }) => id === 'board')
-  const enabled = official.filter(({ state }) => state === 'enabled' || state === 'modified')
+  const catalogPlugins = official.filter(({ id }) => id !== 'board')
+  const updates = catalogPlugins.filter(({ update_available }) => update_available)
+  const enabled = catalogPlugins.filter(({ state }) => state === 'enabled' || state === 'modified')
+  const installable = catalogPlugins.filter(({ state, compatible }) => state === 'available' && compatible !== false)
+  const docs = catalogPlugins.filter(({ kind: entryKind }) => entryKind === 'knowledge' || entryKind === 'template')
+  const counts = {
+    all: catalogPlugins.length,
+    updates: updates.length,
+    enabled: enabled.length,
+    available: installable.length,
+    docs: docs.length,
+  }
   const community = tab === 'community'
   const normalizedQuery = query.trim().toLowerCase()
   const visible = community
     ? (discovery.data?.items || []).map((entry) => ({ ...entry, community: true }))
-    : (tab === 'enabled' ? enabled : official).filter((plugin) => (
-      (!kind || plugin.kind === kind)
-      && [plugin.id, plugin.title, plugin.summary, plugin.repository, ...(plugin.capabilities || [])]
-        .some((value) => String(value || '').toLowerCase().includes(normalizedQuery))
-    ))
+    : catalogPlugins
+      .filter((plugin) => matchesStatus(plugin, statusFilter))
+      .filter((plugin) => !kind || plugin.kind === kind)
+      .filter((plugin) => [plugin.id, plugin.title, plugin.summary, plugin.repository, ...(plugin.capabilities || [])]
+        .some((value) => String(value || '').toLowerCase().includes(normalizedQuery)))
+  // The pinned update group is only shown on the unfiltered overview; otherwise updates appear in the grid.
+  const pinnedUpdates = !community
+    && statusFilter === 'all'
+    && !kind
+    && !normalizedQuery
+    && updates.length > 0
+  const gridVisible = pinnedUpdates
+    ? visible.filter(({ update_available }) => !update_available)
+    : visible
+  const resultCount = gridVisible.length + (pinnedUpdates ? updates.length : 0)
   const active = community ? discovery : catalog
   const error = active.error?.message || (!community && refresh.error?.message)
   const loading = active.isPending || (community && discovery.isFetching)
@@ -410,6 +554,7 @@ export default function PluginStore() {
     setQuery('')
     setPublicQuery('')
     setNotice('')
+    if (next !== 'official') setStatusFilter('all')
   }
 
   function submitSearch(event) {
@@ -448,16 +593,31 @@ export default function PluginStore() {
           }}
         />
       )}
-      <div className="plugin-tabs" role="group" aria-label="插件来源">
-        {[
-          ['official', '已登记', catalog.data ? official.length : null],
-          ['community', '社区发现', null],
-          ['enabled', '已启用', catalog.data ? enabled.length : null],
-        ].map(([value, label, count]) => (
-          <button className="plugin-tab" type="button" key={value} aria-pressed={tab === value} onClick={() => selectTab(value)}>
-            {label}{count !== null && <span>{count}</span>}
+      <div className="plugin-store-controls">
+        <div className="plugin-source-tabs" role="group" aria-label="插件来源">
+          <button className="plugin-source-tab" type="button" aria-pressed={!community} onClick={() => selectTab('official')}>
+            已登记 <span>{catalog.data ? catalogPlugins.length : '·'}</span>
           </button>
-        ))}
+          <button className="plugin-source-tab" type="button" aria-pressed={community} onClick={() => selectTab('community')}>
+            社区发现
+          </button>
+        </div>
+        {!community && (
+          <div className="plugin-filter-chips" role="group" aria-label="按状态筛选">
+            {statusFilters.map(([value, label]) => (
+              <button
+                className={'plugin-chip' + (value === 'updates' && counts.updates ? ' is-attention' : '')}
+                key={value}
+                type="button"
+                aria-pressed={statusFilter === value}
+                onClick={() => setStatusFilter(value)}
+              >
+                {label}
+                <span className="plugin-chip-count">{counts[value]}</span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
       <form className="plugin-search" onSubmit={community ? submitSearch : (event) => event.preventDefault()}>
         <label className="plugin-search-input">
@@ -490,14 +650,33 @@ export default function PluginStore() {
         </ul>
       )}
       {loading && <p className="plugin-feedback" role="status">{community ? '正在搜索公开插件…' : '正在读取插件目录…'}</p>}
-      {!loading && !visible.length && !error && (
-        <p className="plugin-feedback">{tab === 'enabled' && !normalizedQuery && !kind
-          ? '当前项目尚无已启用插件。可以前往已登记页面选择。'
-          : '没有匹配的插件。试试其他关键词或筛选条件。'}</p>
+      {!loading && !resultCount && !error && (
+        <p className="plugin-feedback">{
+          community
+            ? '没有匹配的插件。试试其他关键词或发布来源。'
+            : statusFilter === 'enabled' && !normalizedQuery && !kind
+              ? '当前项目尚无已启用插件。可以切换到“全部”选择。'
+              : '没有匹配的插件。试试其他关键词或筛选条件。'
+        }</p>
       )}
-      {!!visible.length && (
+      {pinnedUpdates && (
+        <section className="plugin-update-group" aria-labelledby="plugin-update-group-title">
+          <div className="plugin-update-group-heading">
+            <h3 id="plugin-update-group-title"><Icon name="issue" />需要处理</h3>
+            <p>{updates.length} 个插件有可用更新</p>
+          </div>
+          <ul className="plugin-list plugin-list-updates">
+            {updates.map((plugin) => (
+              <PluginCard key={'update:' + plugin.id} plugin={plugin} onOpen={() => setSelected(plugin)} />
+            ))}
+          </ul>
+        </section>
+      )}
+      {!!gridVisible.length && (
         <ul className="plugin-list" aria-busy={loading}>
-          {visible.map((plugin) => <PluginCard key={(plugin.source || 'official') + ':' + plugin.id} plugin={plugin} onOpen={() => setSelected(plugin)} />)}
+          {gridVisible.map((plugin) => (
+            <PluginCard key={(plugin.source || 'official') + ':' + plugin.id} plugin={plugin} onOpen={() => setSelected(plugin)} />
+          ))}
         </ul>
       )}
       {selected && (
