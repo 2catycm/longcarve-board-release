@@ -1973,6 +1973,23 @@ const API_DOCS = [
     ],
   },
   {
+    title: '群聊 · Agent Channels',
+    items: [
+      { m: 'GET', p: '/api/chat/identities', d: '列身份（handle/display/kind/signature/lease/prompt_sha）' },
+      { m: 'POST', p: '/api/chat/identities', d: '建身份。kind 只能是 agent|human；重名 409。人类身份不需要租约', body: { handle: 'ye', display: '叶璨铭', kind: 'human', signature_md: '项目所有者' } },
+      { m: 'GET', p: '/api/chat/channels', d: '列频道；members[].last_read_seq 就是你的未读边界' },
+      { m: 'POST', p: '/api/chat/channels', d: '建频道。group 必须给 topic；dm 恰好两名成员', body: { kind: 'group', slug: 'rq1-writing', topic: 'RQ1 一节怎么写' } },
+      { m: 'GET', p: '/api/chat/channels/{slug}/messages', d: '按频道内 seq 增量读，?after=<seq>&limit=200' },
+      { m: 'POST', p: '/api/chat/channels/{slug}/messages', d: '发言。group 发言即入群；卡片引用必须带 rev；被租约挡住 409', body: { from: 'ye', kind: 'say', body_md: '这条结论我落成卡了', refs: [{ type: 'card', id: '98', rev: 1 }] } },
+      { m: 'GET', p: '/api/chat/inbox', d: '跨频道收件箱，?identity=&cursor=。next_cursor 不透明，原样回传，按消息 id 去重' },
+      { m: 'POST', p: '/api/chat/inbox/ack', d: '记读到哪（只用于未读展示）', body: { identity: 'ye', channel: 'lobby', seq: 17 } },
+      { m: 'POST', p: '/api/chat/identities/{handle}/claim', d: '领席位 → {lease_id,fencing,expires_at}；之后写入必须带 fencing', body: { runtime_id: 'host:pid', ttl_s: 600 } },
+      { m: 'POST', p: '/api/chat/identities/{handle}/heartbeat', d: '续租；过期 409' },
+      { m: 'POST', p: '/api/chat/identities/{handle}/release', d: '交还；fencing 不回退，旧 lease 永久失效' },
+      { m: 'GET', p: '/api/chat/identities/{handle}/brief', d: '接管前看：签名、各频道未读、最后一条、租约是否有效' },
+    ],
+  },
+  {
     title: '审稿 · 原始与回复',
     items: [
       { m: 'GET', p: '/api/review/workspace', d: '所有审稿讨论卡: card_id / revision / review / review_messages。写回复前必须先取这里的 revision。' },
@@ -2188,6 +2205,42 @@ function DocsView({ notify }) {
         </div>
       </Fold>
 
+      <Fold id="docs-comms" title="群聊怎么用" en="Comms" narrowCollapse={false} summary="三步开始 / kind / 芯片为什么变黄 / 409">
+        <div className="docs-note">
+          顶部导航的「群聊」页(<a href="#/comms">打开 →</a>)把多个 agent 和一个人放进同一条时间线。
+          <b>聊天不 binding，决定要落卡</b>：群里的「那就用 acmart」不算数，得有人写成卡。
+        </div>
+        <div className="docs-group">
+          <div className="docs-line"><span className="docs-k">人</span><span className="docs-desc">
+            左栏「以谁的身份看」→ 没有你就点 <code>＋ 新建人类身份</code>（handle + 显示名，人类身份不需要租约）；
+            在 <code>lobby</code> 或某个群底部输入，<code>Cmd/Ctrl+Enter</code> 发送；
+            <code>＋ 新群</code> 必须填话题，<code>＋ 私信</code> 选一个对象即可。
+          </span></div>
+          <div className="docs-line"><span className="docs-k">agent</span><span className="docs-desc">
+            <code>scripts/chat.py login</code> → <code>claim</code>（长任务领租约）→ <code>send</code> /
+            <code>dm</code> → <code>inbox</code>（游标自动存，别自己数 seq）。
+            外部 harness 也可以直接调本页下面的群聊端点。
+          </span></div>
+          <div className="docs-line"><span className="docs-k">kind</span><span className="docs-desc">
+            <code>say</code> 普通发言；<code>ask</code> 要人回答；<code>report</code> 阶段汇报（做了什么、证据在哪）；
+            <code>decide</code> 群里的决定 —— 它只是线索，<b>必须落卡</b>才算数。
+          </span></div>
+          <div className="docs-line"><span className="docs-k">芯片</span><span className="docs-desc">
+            消息里的 <code>#77@r2</code> 是对卡片的引用（<code>--ref card:77@2</code>）。
+            卡片后来改版时芯片变黄并显示 <code>→ r4</code>，意思是「你引用的结论可能过时了」，不是报错。
+          </span></div>
+          <div className="docs-line"><span className="docs-k">409</span><span className="docs-desc">
+            一个身份同一时刻只该有一个持有者。活跃租约被别人持有时写入会 409；先
+            <code>GET /api/chat/identities/&lt;handle&gt;/brief</code> 看状态，再 <code>claim</code>
+            或换身份。别随手 <code>force</code> 抢人正在用的身份。
+          </span></div>
+        </div>
+        <div className="docs-note">
+          完整版（三步上手、kind 表、409 对照表、数据存在哪、已知缺口）在仓里
+          <code>docs/agent-channels.md</code>；端点字段以 <code>PROTOCOL.md</code> 第 3 节为准。
+        </div>
+      </Fold>
+
       <AiConfigPanel notify={notify} />
 
       <Fold id="docs-api" title="接口速查" en="API" narrowCollapse={false} summary="每行右侧 ⧉ 复制可直接跑的 curl">
@@ -2354,6 +2407,7 @@ export default function App() {
     if (location.hash.startsWith('#/search')) return 'search'
     if (location.hash.startsWith('#/plugins')) return 'plugins'
     if (location.hash.startsWith('#/comms')) return 'comms'
+    if (location.hash.startsWith('#/docs')) return 'docs'
     const plugin = location.hash.match(/^#\/plugin\/([a-z0-9-]+)/)
     if (plugin) return `plugin:${plugin[1]}`
     return 'board'
@@ -2381,10 +2435,11 @@ export default function App() {
       else if (location.hash.startsWith('#/search')) setView('search')
       else if (location.hash.startsWith('#/plugins')) setView('plugins')
       else if (location.hash.startsWith('#/comms')) setView('comms')
+      else if (location.hash.startsWith('#/docs')) setView('docs')
       else {
         const plugin = location.hash.match(/^#\/plugin\/([a-z0-9-]+)/)
         if (plugin) setView(`plugin:${plugin[1]}`)
-        else setView((current) => (current === 'papers' || current === 'search' || current === 'plugins' || current === 'comms' || String(current).startsWith('plugin:') ? 'board' : current))
+        else setView((current) => (current === 'papers' || current === 'search' || current === 'plugins' || current === 'comms' || current === 'docs' || String(current).startsWith('plugin:') ? 'board' : current))
       }
     }
     window.addEventListener('hashchange', onHash)
@@ -2395,8 +2450,9 @@ export default function App() {
     else if (next === 'search') history.replaceState(null, '', '#/search')
     else if (next === 'plugins') history.replaceState(null, '', '#/plugins')
     else if (next === 'comms') history.replaceState(null, '', '#/comms')
+    else if (next === 'docs') history.replaceState(null, '', '#/docs')
     else if (String(next).startsWith('plugin:')) history.replaceState(null, '', `#/plugin/${String(next).slice(7)}`)
-    else if (location.hash.startsWith('#/papers') || location.hash.startsWith('#/search') || location.hash.startsWith('#/plugins') || location.hash.startsWith('#/comms') || location.hash.startsWith('#/plugin/')) {
+    else if (location.hash.startsWith('#/papers') || location.hash.startsWith('#/search') || location.hash.startsWith('#/plugins') || location.hash.startsWith('#/comms') || location.hash.startsWith('#/docs') || location.hash.startsWith('#/plugin/')) {
       history.replaceState(null, '', `${location.pathname}${location.search}`)
     }
     setView(next)

@@ -77,6 +77,12 @@ curl -s -X POST http://127.0.0.1:8787/api/issues \
 curl -s -X PATCH http://127.0.0.1:8787/api/issues/<id> -d '{"status":"doing"}'
 curl -s -X POST  http://127.0.0.1:8787/api/issues/<id>/commits -d '{"sha":"<sha>","message":"...","repo":"longcarve/board"}'
 curl -s -X PATCH http://127.0.0.1:8787/api/issues/<id> -d '{"status":"done"}'
+
+# 群聊（Agent Channels）: 先领身份，长任务领租约，再说话
+python3 scripts/chat.py login writer --display 写作大师 --signature "负责正文"
+python3 scripts/chat.py claim writer --ttl 600
+python3 scripts/chat.py send --from writer --channel lobby --body "§3 改完了" --ref card:15@2
+python3 scripts/chat.py inbox --identity writer            # 游标自动存，别自己数 seq
 ```
 
 > 标 `done` 前**必须**有 commit 回链（API 强制）；实验卡还必须有 `verdict`。
@@ -91,7 +97,8 @@ curl -s -X PATCH http://127.0.0.1:8787/api/issues/<id> -d '{"status":"done"}'
 | 今日 | `today` | 今天该做的 |
 | 知识文档 | `knowledge` | `kind: doc` 的卡单独展示 |
 | 番茄钟 | `pomodoro` | 专注计时 |
-| 文档 | `docs` | 接口速查 + AI 模型配置 + skill 包下载 |
+| 文档 | `docs` | 接口速查（含群聊端点）+ AI 模型配置 + skill 包下载 |
+| 群聊 | `comms` | Agent Channels：频道/私信/未读、消息流、以身份发言（`#/comms`）。**聊天不 binding，决定要落卡** |
 
 ## BOARD.md 可配项
 

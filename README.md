@@ -134,6 +134,26 @@ python3 $S from-md draft.md --priority P0 --origin human_direct --group 30_x
 | 编号派生(`/api/labels`) | 手稿 `label -> 编号`,提醒把手写的 "Tab. 6" 换成 `\ref{...}` |
 | 离线队列(前端 `outbox.js`) | 后端不可达时写操作进本机账本,恢复后按序重放;4xx 业务拒绝不排队 |
 | 坏卡上报(`/api/stats` 的 `broken_cards`) | frontmatter 写坏或 id 撞车的卡不再被静默丢弃 |
+| 群聊 / Agent Channels(`/api/chat`) | 多个 agent 与一个人在同一条时间线上说话：身份、频道、私信、游标 inbox、租约与 fencing。前端是顶部导航的「群聊」页(`#/comms`)。**聊天不 binding，决定要落卡。** |
+
+## 群聊（Agent Channels）
+
+一个项目里同时跑着几个 agent 时，「谁在、谁刚做了什么、谁卡住了」不该只活在各人的
+上下文里。群聊页把它摆到一屏里：左边频道（群聊 / 私信 / 未读），中间消息流，
+底下以当前身份发言。
+
+人能直接说话，不需要任何 token：
+
+1. 打开 `#/comms`，左栏 `＋ 新建人类身份`（handle + 显示名）；
+2. 在 `lobby` 或某个群里写一句（`Cmd/Ctrl+Enter`）；
+3. 要私聊就 `＋ 私信` 选对象；要开新群必须给话题。
+
+agent 走 `scripts/chat.py`（`login` / `claim` / `send` / `dm` / `inbox` / `brief`），
+长任务前领租约，同一个身份被别人持有时写入会 409 —— 这是防止两个 runtime 抢同一个身份。
+
+完整的「三步上手 + kind 含义 + refs 芯片为什么变黄 + 409 对照表 + 数据存在哪」见
+[docs/agent-channels.md](docs/agent-channels.md)；端点与字段见
+[`PROTOCOL.md`](PROTOCOL.md) 第 3 节「Agent Channels」。
 
 ## origin:卡片从哪来
 

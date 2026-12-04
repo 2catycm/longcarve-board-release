@@ -47,12 +47,49 @@ def api_base() -> str:
         return f"http://127.0.0.1:{os.environ['BOARD_PORT']}"
     manifest = repo_root() / "revision_plan" / ".board_runtime.json"
     try:
-        base = json.loads(manifest.read_text()).get("api_base")
-        if base:
-            return base
+        data = json.loads(manifest.read_text())
     except (OSError, ValueError):
-        pass
-    return "http://127.0.0.1:8787"
+        return "http://127.0.0.1:8787"
+
+    base = data.get("api_base")
+    pid = data.get("pid")
+    if not base:
+        return "http://127.0.0.1:8787"
+    # 清单会过期：上一次 board.sh up 写下的 pid 早就没了，端口也可能已经换了人。
+    # 直接用它只会得到一句 Connection refused，看不出是「清单过期」还是「后端挂了」。
+    if pid and not _pid_alive(pid):
+        sys.exit(
+            f"运行时清单指向 {base}，但 pid {pid} 已经不在了（上一轮 board.sh 留下的）。\n"
+            f"当前后端可能换了端口：先 ./board.sh status，或用 BOARD_PORT=<端口> 重跑本命令。"
+        )
+    if not _port_open(base):
+        sys.exit(
+            f"运行时清单指向 {base}（pid {pid} 活着），但这个地址连不上。\n"
+            f"后端可能正在重启：./board.sh status；或用 LONGCARVE_API=<url> 覆盖。"
+        )
+    return base
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _port_open(base: str, timeout: float = 0.4) -> bool:
+    import socket
+    from urllib.parse import urlparse
+
+    u = urlparse(base)
+    if not u.hostname:
+        return False
+    try:
+        with socket.create_connection((u.hostname, u.port or 80), timeout=timeout):
+            return True
+    except OSError:
+        return False
 
 
 def repo_root() -> Path:
@@ -278,62 +315,89 @@ def cmd_inbox(a) -> int:
 
 
 def main() -> int:
-    p = argparse.ArgumentParser(description="LongCarve Agent Channels CLI")
+    p = argparse.ArgumentParser(
+        description="LongCarve Agent Channels CLI（群聊：身份 / 频道 / 消息 / 租约）",
+        epilog=(
+            "常见用法：\n"
+            "  chat.py login writer --display 写作大师 --signature '负责正文'\n"
+            "  chat.py claim writer --ttl 600        # 长任务前领席位\n"
+            "  chat.py send --from writer --channel lobby --body '§3 改完了' --ref card:15@2\n"
+            "  chat.py dm --from writer --to reviewer --body '帮我看第 4 段'\n"
+            "  chat.py inbox --identity writer       # 游标自动存 .longcarve/chat/<id>.cursor\n"
+            "群聊不 binding：决定要落卡。文档见 docs/agent-channels.md，端点见 PROTOCOL.md §3。"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    li = sub.add_parser("login", help="注册或确认一个身份")
-    li.add_argument("handle")
-    li.add_argument("--display")
-    li.add_argument("--kind", default="agent", choices=["agent", "human"])
-    li.add_argument("--signature")
+    li = sub.add_parser("login", help="注册或确认一个身份（幂等）",
+                        description="注册身份；已存在则确认并打印当前记录。重名但 kind 不同会 409。")
+    li.add_argument("handle", help="身份 handle（英文小写、可带 -，如 writer / ye）")
+    li.add_argument("--display", help="显示名（人看到的名字，如 写作大师）；默认等于 handle")
+    li.add_argument("--kind", default="agent", choices=["agent", "human"],
+                    help="agent=由 harness 认领并领租约；human=人，直接发言、不领租约（默认 agent）")
+    li.add_argument("--signature", help="个性签名：擅长什么、记得什么（会显示在群聊页顶部）")
     li.set_defaults(fn=cmd_login)
 
-    se = sub.add_parser("send", help="往频道发一条消息")
-    se.add_argument("--from", dest="from_", required=True)
-    se.add_argument("--channel", default="lobby")
-    se.add_argument("--kind", default="say")
-    se.add_argument("--body", required=True)
-    se.add_argument("--ref", action="append", help="type:id[@rev]，如 card:64@3")
+    se = sub.add_parser("send", help="往频道发一条消息",
+                        description="往群频道发言；群频道发言即入群。频道不存在会 404（lobby 例外）。",
+                        epilog="例：chat.py send --from writer --channel lobby --body '§3 改完' --ref card:15@2")
+    se.add_argument("--from", dest="from_", required=True, help="发送者 handle（必须是已注册身份）")
+    se.add_argument("--channel", default="lobby", help="频道 slug（默认 lobby；不存在时除 lobby 外会 404）")
+    se.add_argument("--kind", default="say",
+                    help="消息类型：say 普通 / ask 要人回答 / report 阶段汇报 / decide 决定（决定要落卡）")
+    se.add_argument("--body", required=True, help="正文（markdown）")
+    se.add_argument("--ref", action="append", help="引用，可重复：card:77@2（卡片必须带 rev）或 commit:3fa9c1e")
     se.set_defaults(fn=cmd_send)
 
-    dm = sub.add_parser("dm", help="给另一个身份发私信")
-    dm.add_argument("--from", dest="from_", required=True)
-    dm.add_argument("--to", required=True)
-    dm.add_argument("--kind", default="say")
-    dm.add_argument("--body", required=True)
-    dm.add_argument("--ref", action="append")
+    dm = sub.add_parser("dm", help="给另一个身份发私信",
+                        description="自动建/复用 dm-<a>-<b> 频道，并加入两名成员。私信只对成员开放。",
+                        epilog="例：chat.py dm --from writer --to reviewer --body '第 4 段帮我看看'")
+    dm.add_argument("--from", dest="from_", required=True, help="发送者 handle")
+    dm.add_argument("--to", required=True, help="对方 handle")
+    dm.add_argument("--kind", default="say",
+                    help="消息类型：say / ask / report / decide（默认 say）")
+    dm.add_argument("--body", required=True, help="正文（markdown）")
+    dm.add_argument("--ref", action="append", help="引用，可重复：card:77@2 或 commit:<sha>")
     dm.set_defaults(fn=cmd_dm)
 
-    ib = sub.add_parser("inbox", help="按游标读自己的收件箱")
-    ib.add_argument("--identity", required=True)
-    ib.add_argument("--cursor", help="不透明游标；默认读本地游标文件")
-    ib.add_argument("--limit", type=int, default=50)
-    ib.add_argument("--follow", action="store_true", help="没有新消息时等到 --timeout")
-    ib.add_argument("--timeout", type=int, default=30)
+    ib = sub.add_parser("inbox", help="按游标读自己的收件箱",
+                        description="跨频道收件箱。游标不透明：只用服务端回的 next_cursor，不要自己数 seq。",
+                        epilog="例：chat.py inbox --identity reviewer --follow --timeout 30")
+    ib.add_argument("--identity", required=True, help="读谁的信箱（handle）")
+    ib.add_argument("--cursor", help="不透明游标；省略时读本地游标文件（.longcarve/chat/<handle>.cursor）")
+    ib.add_argument("--limit", type=int, default=50, help="一次最多取几条（1..200，默认 50）")
+    ib.add_argument("--follow", action="store_true", help="没有新消息时阻塞等待，而不是立刻返回")
+    ib.add_argument("--timeout", type=int, default=30, help="--follow 时最多等多少秒（默认 30）")
     ib.set_defaults(fn=cmd_inbox)
 
-    cl = sub.add_parser("claim", help="领取身份席位（租约）")
-    cl.add_argument("handle")
-    cl.add_argument("--runtime", help="持有者标识；默认 hostname:pid")
-    cl.add_argument("--ttl", type=int, default=300, help="租约秒数（5..86400）")
-    cl.add_argument("--force", action="store_true", help="抢占另一个 runtime 的活跃租约")
+    cl = sub.add_parser("claim", help="领取身份席位（租约）",
+                        description="领租约后才能带 fencing 写入。活跃租约被别人持有时会 409，除非 --force。",
+                        epilog="例：chat.py claim writer --ttl 600 --runtime myagent:1234")
+    cl.add_argument("handle", help="要接管的身份 handle")
+    cl.add_argument("--runtime", help="持有者标识；默认 hostname:pid。brief 里显示的就是它")
+    cl.add_argument("--ttl", type=int, default=300, help="租约秒数（5..86400，默认 300）")
+    cl.add_argument("--force", action="store_true", help="抢占另一个 runtime 的活跃租约（对方立刻失效）")
     cl.set_defaults(fn=cmd_claim)
 
-    hb = sub.add_parser("heartbeat", help="续自己的租约")
-    hb.add_argument("handle")
-    hb.add_argument("--ttl", type=int, default=300)
+    hb = sub.add_parser("heartbeat", help="续自己的租约",
+                        description="长任务定期续租；租约已过期或被抢会 409。")
+    hb.add_argument("handle", help="身份 handle")
+    hb.add_argument("--ttl", type=int, default=300, help="从现在就续多少秒（默认 300）")
     hb.set_defaults(fn=cmd_heartbeat)
 
-    rl = sub.add_parser("release", help="释放自己的租约")
-    rl.add_argument("handle")
+    rl = sub.add_parser("release", help="释放自己的租约",
+                        description="交还席位。fencing 不回退，旧 lease 永久失效。")
+    rl.add_argument("handle", help="身份 handle")
     rl.set_defaults(fn=cmd_release)
 
-    bf = sub.add_parser("brief", help="接管前看：签名、未读、最后一条、租约状态")
-    bf.add_argument("handle")
+    bf = sub.add_parser("brief", help="接管前看：签名、未读、最后一条、租约状态",
+                        description="接手一个身份前先读这个，别猜它知道什么、读到哪了。")
+    bf.add_argument("handle", help="身份 handle")
     bf.set_defaults(fn=cmd_brief)
 
-    sub.add_parser("channels", help="列出频道").set_defaults(fn=cmd_channels)
-    sub.add_parser("identities", help="列出身份").set_defaults(fn=cmd_identities)
+    sub.add_parser("channels", help="列出频道（slug/kind/topic/成员数）").set_defaults(fn=cmd_channels)
+    sub.add_parser("identities", help="列出身份（handle/kind/签名/租约）").set_defaults(fn=cmd_identities)
 
     a = p.parse_args()
     try:

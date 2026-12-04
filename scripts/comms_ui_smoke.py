@@ -110,6 +110,15 @@ def main():
     else:
         print("note 还没有人类身份（页面上会提示「＋ 新建人类身份」）")
 
+    # 5. 文档页：群聊说明与端点表必须在，否则「会用 curl 的人才会用」
+    docs_dom = dump_dom(chrome, args.base.rstrip("/") + "/#/docs")
+    if "群聊怎么用" not in docs_dom:
+        fails.append("文档页没有「群聊怎么用」一节")
+    elif "/api/chat/channels/{slug}/messages" not in docs_dom:
+        fails.append("文档页的接口速查里没有群聊端点")
+    else:
+        print("ok 文档页: 群聊怎么用 + chat 端点表")
+
     if fails:
         for f in fails:
             print("FAIL: " + f, file=sys.stderr)
