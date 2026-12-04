@@ -41,10 +41,18 @@ use handlers::AppState;
 
 /// 本看板目录(backend-rs 的上一级),编译期确定,与运行时的挂载路径无关。
 pub fn board_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let compiled = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| PathBuf::from("."))
+        .unwrap_or_else(|| PathBuf::from("."));
+    // 二进制是会被搬走的东西：编译机装完 Rust、编完，拷到另一台机器（或另一个挂载点）
+    // 去跑是常态。编译期路径在本机不存在时，退回到「进程当前目录」，让 repo_root()
+    // 继续往上找 revision_plan/；否则一台机器上的二进制会读到编译机的卡片目录。
+    if compiled.is_dir() {
+        compiled
+    } else {
+        std::env::current_dir().unwrap_or(compiled)
+    }
 }
 
 /// 论文仓的根。
