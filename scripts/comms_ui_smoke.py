@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""群聊页(Comms)的浏览器级冒烟：不是「后端 200」，而是 DOM 里真的长出了这些节点。
+
+用无头 Chrome 的 --dump-dom 抓 #/comms，断言：
+  1. 左栏存在（.comms-rail），且至少列出 lobby 与一个频道按钮；
+  2. 消息流里至少有一条消息（.comms-msg），且每条都有身份名与 kind；
+  3. 底部有发言框（.comms-compose textarea + 发送按钮）；
+  4. 若存在人类身份，身份切换器里能选中它（说明人真的能开口）。
+
+用法：
+  python3 scripts/comms_ui_smoke.py [--base http://127.0.0.1:5210] [--api http://127.0.0.1:8810]
+
+退出码 0=全过，1=有断言失败，2=环境缺失（没有 chrome / 页面打不开）。
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import urllib.request
+
+CHROME_CANDIDATES = [
+    "google-chrome",
+    "google-chrome-stable",
+    "chromium",
+    "chromium-browser",
+]
+
+
+def find_chrome():
+    for name in CHROME_CANDIDATES:
+        p = shutil.which(name)
+        if p:
+            return p
+    return None
+
+
+def dump_dom(chrome, url, budget_ms=9000):
+    cmd = [
+        chrome, "--headless=new", "--disable-gpu", "--no-sandbox",
+        f"--virtual-time-budget={budget_ms}", "--dump-dom", url,
+    ]
+    out = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    return out.stdout
+
+
+def api_json(base, path):
+    with urllib.request.urlopen(base.rstrip("/") + path, timeout=10) as r:
+        return json.loads(r.read().decode())
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--base", default=os.environ.get("COMMS_UI_BASE", "http://127.0.0.1:5210"))
+    ap.add_argument("--api", default=os.environ.get("COMMS_API_BASE", "http://127.0.0.1:8810"))
+    args = ap.parse_args()
+
+    chrome = find_chrome()
+    if not chrome:
+        print("SKIP: 找不到 chrome/chromium，无法做 DOM 断言", file=sys.stderr)
+        return 2
+
+    url = args.base.rstrip("/") + "/#/comms"
+    dom = dump_dom(chrome, url)
+    if not dom or "comms-rail" not in dom:
+        print(f"FAIL: {url} 上没有渲染出 .comms-rail（页面没起来或 JS 报错）", file=sys.stderr)
+        print(dom[:400], file=sys.stderr)
+        return 1
+
+    fails = []
+
+    # 1. 频道栏
+    chs = re.findall(r'class="comms-ch-name">([^<]+)<', dom)
+    if "lobby" not in chs:
+        fails.append(f"频道栏里没有 lobby（实际: {chs}）")
+    print(f"ok 频道栏: {chs}")
+
+    # 2. 消息流
+    msgs = re.findall(r'class="comms-msg k-(\w+)[^"]*"', dom)
+    heads = re.findall(r'class="comms-msg-head"><b>([^<]+)</b><span class="comms-kind">([^<]*)</span>', dom)
+    if not read_msg_ok(dom):
+        fails.append("消息流里一条消息都没有")
+    if len(msgs) != len(heads):
+        fails.append(f"消息块 {len(msgs)} 条与头部 {len(heads)} 条对不上")
+    kinds = {k for _, k in heads}
+    print(f"ok 消息流: {len(msgs)} 条，kind={sorted(kinds)}")
+
+    # 3. 发言框
+    if 'class="comms-compose"' not in dom or "<textarea" not in dom:
+        fails.append("没有发言框（.comms-compose textarea）")
+    if not re.search(r'comms-compose[\s\S]{0,600}?<button[^>]*>发送</button>', dom):
+        fails.append("发言框里没有「发送」按钮")
+    print("ok 发言框: textarea + 发送")
+
+    # 4. 人类身份
+    try:
+        ids = api_json(args.api, "/api/chat/identities")
+    except Exception as e:  # noqa: BLE001
+        fails.append(f"读不到 /api/chat/identities：{e}")
+        ids = []
+    humans = [i["handle"] for i in ids if i.get("kind") == "human"]
+    if humans:
+        picked = [h for h in humans if f'value="{h}"' in dom]
+        if not picked:
+            fails.append(f"有 {humans} 人类身份，但切换器里选不到")
+        else:
+            print(f"ok 人类身份可在切换器选中: {picked}")
+    else:
+        print("note 还没有人类身份（页面上会提示「＋ 新建人类身份」）")
+
+    if fails:
+        for f in fails:
+            print("FAIL: " + f, file=sys.stderr)
+        return 1
+    print("PASS")
+    return 0
+
+
+def read_msg_ok(dom):
+    return 'class="comms-msg ' in dom
+
+
+if __name__ == "__main__":
+    sys.exit(main())

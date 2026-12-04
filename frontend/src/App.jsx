@@ -18,6 +18,7 @@ import ThemePicker from './theme.jsx'
 import { AuthMenu } from './auth.jsx'
 import SearchView from './search/SearchView.jsx'
 import PluginStore from './plugins/PluginStore.jsx'
+import Comms from './comms/Comms.jsx'
 // skill 包原文(?raw = 打包时把文件内容内联进来)。「文档」页给人看、给 agent 下载,
 // 内容始终跟仓库里那两份真实文件一致,不另抄一份免得两边漂移。
 import SKILL_MD from '../../docs/card-skill/SKILL.md?raw'
@@ -34,6 +35,7 @@ const STATUS_COLUMNS = [
 // 顶层导航: 各视图是独立页面,互不堆砌
 const NAV_VIEWS = [
   ['board', '看板', 'Board'],
+  ['comms', '群聊', 'Comms'],
   ['knowledge', '共识文档', 'Consensus'],
   ['decisions', '决策', 'Decisions'],
   ['search', '检索', 'Search'],
@@ -2351,6 +2353,7 @@ export default function App() {
     if (location.hash.startsWith('#/papers')) return 'papers'
     if (location.hash.startsWith('#/search')) return 'search'
     if (location.hash.startsWith('#/plugins')) return 'plugins'
+    if (location.hash.startsWith('#/comms')) return 'comms'
     const plugin = location.hash.match(/^#\/plugin\/([a-z0-9-]+)/)
     if (plugin) return `plugin:${plugin[1]}`
     return 'board'
@@ -2377,10 +2380,11 @@ export default function App() {
       else if (location.hash.startsWith('#/papers')) setView('papers')
       else if (location.hash.startsWith('#/search')) setView('search')
       else if (location.hash.startsWith('#/plugins')) setView('plugins')
+      else if (location.hash.startsWith('#/comms')) setView('comms')
       else {
         const plugin = location.hash.match(/^#\/plugin\/([a-z0-9-]+)/)
         if (plugin) setView(`plugin:${plugin[1]}`)
-        else setView((current) => (current === 'papers' || current === 'search' || current === 'plugins' || String(current).startsWith('plugin:') ? 'board' : current))
+        else setView((current) => (current === 'papers' || current === 'search' || current === 'plugins' || current === 'comms' || String(current).startsWith('plugin:') ? 'board' : current))
       }
     }
     window.addEventListener('hashchange', onHash)
@@ -2390,8 +2394,9 @@ export default function App() {
     if (next === 'papers') history.replaceState(null, '', '#/papers')
     else if (next === 'search') history.replaceState(null, '', '#/search')
     else if (next === 'plugins') history.replaceState(null, '', '#/plugins')
+    else if (next === 'comms') history.replaceState(null, '', '#/comms')
     else if (String(next).startsWith('plugin:')) history.replaceState(null, '', `#/plugin/${String(next).slice(7)}`)
-    else if (location.hash.startsWith('#/papers') || location.hash.startsWith('#/search') || location.hash.startsWith('#/plugins') || location.hash.startsWith('#/plugin/')) {
+    else if (location.hash.startsWith('#/papers') || location.hash.startsWith('#/search') || location.hash.startsWith('#/plugins') || location.hash.startsWith('#/comms') || location.hash.startsWith('#/plugin/')) {
       history.replaceState(null, '', `${location.pathname}${location.search}`)
     }
     setView(next)
@@ -3111,6 +3116,7 @@ export default function App() {
 
       {view === 'papers' && <PapersWorkspace />}
       {view === 'plugins' && <PluginStore />}
+      {view === 'comms' && <Comms notify={notify} />}
       {String(view).startsWith('plugin:') && (
         <PluginSurface surface={pluginSurfaces.find((surface) => `plugin:${surface.id}` === view)} />
       )}

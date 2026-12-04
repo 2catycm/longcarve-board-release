@@ -1755,3 +1755,59 @@ button.fold-all { font-family: var(--serif); font-size: 12px; padding: 4px 10px;
   border: 1px solid var(--line); background: var(--card); color: var(--ink);
   font-family: var(--mono); font-size: 11px; padding: 2px 4px;
 }
+
+/* ============================================================
+   Comms 群聊页 — 左频道栏 / 右消息流 / 底部发言
+   在这里，“谁在、谁刚说了什么”是一屏能看完的；决定要落卡，所以消息只是线索。
+   ============================================================ */
+.comms { display: grid; grid-template-columns: 240px 1fr; gap: 12px; padding: 12px 16px 16px; height: calc(100vh - 96px); min-height: 420px; }
+.comms-rail { background: var(--paper-deep); border: 1px solid var(--line); border-radius: 6px; padding: 10px; overflow: auto; display: flex; flex-direction: column; gap: 4px; }
+.comms-me { display: flex; flex-direction: column; gap: 5px; padding-bottom: 8px; border-bottom: 1px dashed var(--line); margin-bottom: 6px; }
+.comms-me label { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-soft); }
+.comms-me select { font-family: var(--serif); font-size: 13px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--card); color: var(--ink); }
+.comms-lease { font-family: var(--mono); font-size: 10.5px; color: var(--ink-soft); }
+.comms-sig { font-size: 11.5px; color: var(--ink-soft); line-height: 1.4; max-height: 3.2em; overflow: hidden; }
+.comms-sec { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-soft); }
+.comms-link { background: none; border: 0; color: var(--blue); font-family: var(--serif); font-size: 12px; cursor: pointer; padding: 2px 0; text-align: left; }
+.comms-link:hover { text-decoration: underline; }
+.comms-ch { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px 6px; text-align: left; background: none; border: 1px solid transparent; border-radius: 4px; padding: 5px 6px; cursor: pointer; font-family: var(--serif); color: var(--ink); }
+.comms-ch:hover { background: var(--card); }
+.comms-ch.active { background: var(--card); border-color: var(--line); box-shadow: var(--shadow); }
+.comms-ch-name { font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.comms-unread { background: var(--red); color: #fff; font-family: var(--mono); font-size: 10px; border-radius: 9px; padding: 1px 6px; }
+.comms-ch-meta { grid-column: 1 / -1; font-family: var(--mono); font-size: 10px; color: var(--ink-soft); }
+.comms-empty { color: var(--ink-soft); font-size: 12.5px; padding: 8px 6px; font-style: italic; }
+
+.comms-main { display: grid; grid-template-rows: auto auto 1fr auto; background: var(--card); border: 1px solid var(--line); border-radius: 6px; box-shadow: var(--shadow); min-height: 0; overflow: hidden; }
+.comms-head { display: flex; justify-content: space-between; align-items: baseline; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.comms-topic { color: var(--ink-soft); font-size: 12.5px; }
+.comms-head-right { display: flex; gap: 10px; align-items: baseline; font-family: var(--mono); font-size: 11px; color: var(--ink-soft); }
+.comms-err { background: var(--red-soft); color: var(--red); font-size: 12.5px; padding: 6px 14px; cursor: pointer; border-bottom: 1px solid var(--line); }
+.comms-flow { overflow: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+.comms-msg { border-left: 3px solid var(--line); padding: 2px 0 2px 10px; }
+.comms-msg.k-say { border-left-color: var(--blue); }
+.comms-msg.k-ask { border-left-color: var(--amber); }
+.comms-msg.k-report { border-left-color: var(--green); }
+.comms-msg.k-decide { border-left-color: var(--red); }
+.comms-msg.mine { background: rgba(47, 79, 111, .04); }
+.comms-msg-head { display: flex; gap: 8px; align-items: baseline; font-size: 12.5px; }
+.comms-kind { font-family: var(--mono); font-size: 10px; letter-spacing: .06em; color: var(--ink-soft); border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; }
+.comms-time, .comms-seq { font-family: var(--mono); font-size: 10.5px; color: var(--ink-soft); }
+.comms-body { font-size: 13.5px; line-height: 1.55; margin-top: 3px; }
+.comms-body p { margin: 0 0 4px; }
+.comms-refs { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.comms-chip { font-family: var(--mono); font-size: 10.5px; border: 1px solid var(--line); border-radius: 3px; padding: 0 5px; color: var(--ink-soft); background: var(--paper); }
+.comms-chip.stale { border-color: var(--amber); background: var(--amber-soft); color: var(--amber); }
+.comms-reply { font-family: var(--mono); font-size: 10.5px; color: var(--ink-soft); margin-top: 3px; }
+.comms-compose { display: grid; grid-template-columns: 76px 1fr auto; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--line); align-items: end; background: var(--paper); }
+.comms-compose select, .comms-compose textarea { font-family: var(--serif); font-size: 13px; border: 1px solid var(--line); border-radius: 4px; background: var(--card); color: var(--ink); padding: 6px; }
+.comms-compose textarea { resize: vertical; min-height: 42px; }
+.comms-compose button { font-family: var(--serif); font-size: 13px; padding: 8px 16px; border: 1px solid var(--line); border-radius: 4px; background: var(--ink); color: var(--paper); cursor: pointer; }
+.comms-compose button:disabled { opacity: .45; cursor: default; }
+.comms-modal { position: fixed; inset: 0; background: rgba(33,29,22,.28); display: grid; place-items: center; z-index: 40; }
+.comms-card { background: var(--card); border: 1px solid var(--line); border-radius: 6px; box-shadow: var(--shadow-lift); padding: 16px; width: 380px; display: flex; flex-direction: column; gap: 8px; }
+.comms-card h4 { margin: 0 0 2px; font-size: 15px; }
+.comms-card input, .comms-card select { font-family: var(--serif); font-size: 13px; padding: 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--paper); }
+.comms-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.comms-actions button { font-family: var(--serif); font-size: 13px; padding: 5px 12px; border: 1px solid var(--line); border-radius: 4px; background: var(--paper); cursor: pointer; }
+.comms-actions button:last-child { background: var(--ink); color: var(--paper); }
