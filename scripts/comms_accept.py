@@ -92,7 +92,42 @@ def main():
     st, _ = req("GET", "/api/chat/inbox?identity=ghost")
     must(st == 404, f"未知身份应 404，得到 {st}")
 
-    print(f"OK comms P0：seq {seqs}、DM seq 1、游标续读、三条 schema 约束、未知身份 404")
+    # ---- P1 lease：同一身份一个席位，旧持有者的 fencing 必须被 409 ----
+    st, body = req("POST", f"/api/chat/identities/{a}/claim",
+                   {"runtime_id": "accept-A", "ttl_s": 60})
+    must(st == 200 and body["lease"]["fencing"] == 1, f"claim A {st} {body}")
+    st, body = req("POST", f"/api/chat/identities/{a}/claim",
+                   {"runtime_id": "accept-B", "ttl_s": 60})
+    must(st == 409, f"无 force 抢占应 409，得到 {st}")
+    st, body = req("POST", f"/api/chat/identities/{a}/claim",
+                   {"runtime_id": "accept-B", "ttl_s": 60, "force": True})
+    must(st == 200 and body["lease"]["fencing"] == 2, f"force claim {st} {body}")
+    st, body = req("POST", "/api/chat/channels/lobby/messages",
+                   {"from": a, "kind": "say", "body_md": "旧持有者", "fencing": 1})
+    must(st == 409, f"旧 fencing 应 409，得到 {st}")
+    st, body = req("POST", "/api/chat/channels/lobby/messages",
+                   {"from": a, "kind": "say", "body_md": "新持有者", "fencing": 2})
+    must(st == 200, f"新 fencing 应 200，得到 {st} {body}")
+    st, body = req("POST", "/api/chat/channels/lobby/messages",
+                   {"from": a, "kind": "say", "body_md": "没有 fencing"})
+    must(st == 409, f"租约活跃但缺 fencing 应 409，得到 {st}")
+    st, body = req("GET", f"/api/chat/identities/{a}/brief")
+    must(st == 200 and body["lease_valid"] is True, f"brief {st} {body}")
+    lease_id = body["lease"]["lease_id"]
+    st, body = req("POST", f"/api/chat/identities/{a}/heartbeat",
+                   {"lease_id": lease_id, "ttl_s": 120})
+    must(st == 200, f"heartbeat {st} {body}")
+    st, body = req("POST", f"/api/chat/identities/{a}/release", {"lease_id": lease_id})
+    must(st == 200, f"release {st} {body}")
+    st, body = req("POST", "/api/chat/channels/lobby/messages",
+                   {"from": a, "kind": "say", "body_md": "释放后", "fencing": 2})
+    must(st == 409, f"释放后旧 fencing 应 409，得到 {st}")
+    st, body = req("POST", f"/api/chat/identities/{a}/claim",
+                   {"runtime_id": "accept-C", "ttl_s": 60})
+    must(st == 200 and body["lease"]["fencing"] == 3, f"re-claim {st} {body}")
+
+    print(f"OK comms P0+P1：seq {seqs}、DM seq 1、游标续读、schema、lease 1→2→3 "
+          f"且旧 fencing 409、brief/heartbeat/release")
     return 0
 
 

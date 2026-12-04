@@ -226,6 +226,19 @@ async fn main() {
             axum::routing::patch(comms::patch_identity),
         )
         .route(
+            "/api/chat/identities/{handle}/claim",
+            post(comms::claim_lease),
+        )
+        .route(
+            "/api/chat/identities/{handle}/heartbeat",
+            post(comms::heartbeat),
+        )
+        .route(
+            "/api/chat/identities/{handle}/release",
+            post(comms::release_lease),
+        )
+        .route("/api/chat/identities/{handle}/brief", get(comms::brief))
+        .route(
             "/api/chat/channels",
             get(comms::list_channels).post(comms::create_channel),
         )

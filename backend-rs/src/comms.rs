@@ -1,4 +1,4 @@
-//! Agent Channels · P0：身份（identities）/ 频道（channels）/ 消息（messages）/ 游标 inbox。
+//! Agent Channels · P0：身份 / 频道 / 消息 / 游标 inbox；P1：席位租约 + fencing + brief。
 //!
 //! 设计稿见仓库根 `design/agent-channels.md` §3 / §8 / §9。
 //!
@@ -17,6 +17,9 @@
 //! 这个仓的全部论证前提是"仓即接口、文件即状态"，而消息天然是 append-only 日志；
 //! 频道内 `seq` 由本进程内的单写者 Mutex 分配（看板后端是唯一写入者），
 //! 语义等价于"事务内分配 seq"，却不引入 C 依赖、不破坏可 diff 性。
+//!
+//! P1 再叠一层：身份一旦领过租约（fencing > 0），写入必须带当前 fencing；
+//! 过期/被抢占/释放后的旧持有者一律 409（`lease` 字样，CLI 映射 exit 20）。
 //!
 //! 三条 P0 就生效的硬约束（服务端拒绝，不靠 agent 自觉）：
 //! - `card` 引用必须带 `rev`（`#64@r3`），引用 head 会静默过时；
@@ -49,6 +52,16 @@ const MAX_BODY: usize = 20_000;
 // ---------- 记录 ----------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Lease {
+    pub lease_id: String,
+    pub runtime_id: String,
+    pub fencing: i64,
+    pub acquired_at: String,
+    pub heartbeat_at: String,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Identity {
     pub handle: String,
     pub display: String,
@@ -64,6 +77,11 @@ pub struct Identity {
     #[serde(default)]
     pub prompt_sha: Option<String>,
     pub created_at: String,
+    /// 最近一次签发过的 fencing。释放/过期后也不回退，旧租约永远失效。
+    #[serde(default)]
+    pub fencing: i64,
+    #[serde(default)]
+    pub lease: Option<Lease>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -322,6 +340,8 @@ impl CommsStore {
             prompt_path,
             prompt_sha,
             created_at: now(),
+            fencing: 0,
+            lease: None,
         };
         all.push(rec.clone());
         self.write_identities(&all)?;
@@ -366,6 +386,7 @@ impl CommsStore {
             }
         }
         let rec = all[idx].clone();
+        let fencing = rec.lease.clone().filter(lease_is_active).map(|l| l.fencing);
         self.write_identities(&all)?;
         // 身份漂移要可见：签名变了就发一条 presence（设计稿 §3.2）。
         if let Some(text) = presence {
@@ -377,11 +398,161 @@ impl CommsStore {
                 reply_to: None,
                 supersedes: None,
                 prompt_sha: None,
-                fencing: None,
+                fencing,
             };
             let _ = self.accept_locked(LOBBY, req);
         }
         Ok(rec)
+    }
+
+    // ---------- 席位租约（P1） ----------
+
+    /// `POST /api/chat/identities/{h}/claim {runtime_id, ttl_s, force}`。
+    ///
+    /// 无活跃租约直接拿；同一 runtime 重试是幂等的；另一个 runtime 要抢占必须
+    /// 显式 `force: true`，且 fencing 单调递增。旧持有者的 lease_id 立刻失效。
+    pub fn claim_lease(&self, handle: &str, body: &Json) -> Result<Json, AppError> {
+        let _g = self.lock();
+        let handle = norm_handle(handle)?;
+        let runtime_id = body
+            .get("runtime_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| AppError::new(422, "缺少 runtime_id（谁在持有这个席位）"))?
+            .to_string();
+        let ttl = ttl_seconds(body)?;
+        let force = body
+            .get("force")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let mut all = self.read_identities()?;
+        let idx = all
+            .iter()
+            .position(|i| i.handle == handle)
+            .ok_or_else(|| AppError::new(404, format!("身份 '{}' 未知", handle)))?;
+        if let Some(current) = all[idx].lease.clone().filter(lease_is_active) {
+            if current.runtime_id == runtime_id {
+                return Ok(json!({ "identity": all[idx], "lease": current, "reclaimed": true }));
+            }
+            if !force {
+                return Err(AppError::new(
+                    409,
+                    format!(
+                        "身份 '{}' 被 {} 持有（lease {}，到 {}）；要抢占请带 force=true",
+                        handle, current.runtime_id, current.lease_id, current.expires_at
+                    ),
+                ));
+            }
+        }
+        let fencing = all[idx].fencing + 1;
+        let at = now();
+        let lease = Lease {
+            lease_id: format!("lease-{}-{}", handle, fencing),
+            runtime_id,
+            fencing,
+            acquired_at: at.clone(),
+            heartbeat_at: at,
+            expires_at: iso_in(ttl),
+        };
+        all[idx].fencing = fencing;
+        all[idx].lease = Some(lease.clone());
+        self.write_identities(&all)?;
+        Ok(json!({ "identity": all[idx], "lease": lease, "reclaimed": false }))
+    }
+
+    /// `POST .../heartbeat {lease_id, ttl_s}`。只续自己的租约；过期就 409。
+    pub fn heartbeat(&self, handle: &str, body: &Json) -> Result<Json, AppError> {
+        let _g = self.lock();
+        let handle = norm_handle(handle)?;
+        let lease_id = required_str(body, "lease_id")?;
+        let ttl = ttl_seconds(body)?;
+        let mut all = self.read_identities()?;
+        let idx = all
+            .iter()
+            .position(|i| i.handle == handle)
+            .ok_or_else(|| AppError::new(404, format!("身份 '{}' 未知", handle)))?;
+        let current = all[idx]
+            .lease
+            .clone()
+            .ok_or_else(|| AppError::new(409, format!("身份 '{}' 没有有效租约", handle)))?;
+        if current.lease_id != lease_id {
+            return Err(AppError::new(
+                409,
+                format!("lease_id 不是当前租约（当前 {}）", current.lease_id),
+            ));
+        }
+        if !lease_is_active(&current) {
+            return Err(AppError::new(
+                409,
+                format!("租约 {} 已过期；重新 claim 会拿到更大的 fencing", current.lease_id),
+            ));
+        }
+        let mut next = current.clone();
+        next.heartbeat_at = now();
+        next.expires_at = iso_in(ttl);
+        all[idx].lease = Some(next.clone());
+        self.write_identities(&all)?;
+        Ok(json!({ "identity": handle, "lease": next }))
+    }
+
+    /// `POST .../release {lease_id}`。释放后 fencing 不回退。
+    pub fn release_lease(&self, handle: &str, body: &Json) -> Result<Json, AppError> {
+        let _g = self.lock();
+        let handle = norm_handle(handle)?;
+        let lease_id = required_str(body, "lease_id")?;
+        let mut all = self.read_identities()?;
+        let idx = all
+            .iter()
+            .position(|i| i.handle == handle)
+            .ok_or_else(|| AppError::new(404, format!("身份 '{}' 未知", handle)))?;
+        if let Some(current) = &all[idx].lease {
+            if current.lease_id != lease_id {
+                return Err(AppError::new(
+                    409,
+                    format!("lease_id 不是当前租约（当前 {}）", current.lease_id),
+                ));
+            }
+        }
+        all[idx].lease = None;
+        self.write_identities(&all)?;
+        Ok(json!({ "identity": handle, "released": true, "fencing": all[idx].fencing }))
+    }
+
+    /// `GET /api/chat/identities/{h}/brief`：接管者先看什么。
+    pub fn brief(&self, handle: &str) -> Result<Json, AppError> {
+        let handle = norm_handle(handle)?;
+        let all = self.read_identities()?;
+        let identity = all
+            .iter()
+            .find(|i| i.handle == handle)
+            .ok_or_else(|| AppError::new(404, format!("身份 '{}' 未知", handle)))?
+            .clone();
+        let lease = identity.lease.clone();
+        let lease_valid = lease.as_ref().map(lease_is_active).unwrap_or(false);
+        let channels = self.read_channels()?;
+        let mut views = Vec::new();
+        for c in channels {
+            let Some(member) = c.members.iter().find(|m| m.identity == handle) else {
+                continue;
+            };
+            let (msgs, _) = self.read_messages(&c.slug)?;
+            let tail = msgs.iter().filter(|m| m.seq > member.last_read_seq).count();
+            let last = msgs.last().map(|m| json!({
+                "seq": m.seq, "from": m.from, "kind": m.kind,
+                "body": clip(&m.body_md, 160), "at": m.created_at,
+            }));
+            views.push(json!({
+                "slug": c.slug, "topic": c.topic, "unread": tail,
+                "last": last, "last_read_seq": member.last_read_seq,
+            }));
+        }
+        Ok(json!({
+            "identity": identity,
+            "lease": lease,
+            "lease_valid": lease_valid,
+            "channels": views,
+        }))
     }
 
     // ---------- 频道 ----------
@@ -520,11 +691,39 @@ impl CommsStore {
         validate_message(&req.kind, &req.body_md, &req.refs)?;
 
         let ids = self.read_identities()?;
-        if !ids.iter().any(|i| i.handle == from) {
-            return Err(AppError::new(
+        let identity = ids.iter().find(|i| i.handle == from).ok_or_else(|| {
+            AppError::new(
                 404,
                 format!("身份 '{}' 未知，先 POST /api/chat/identities 建身份", from),
-            ));
+            )
+        })?;
+        // P1：身份一旦领过租约（fencing > 0），写入必须带当前 fencing。
+        // 没有领过租约的身份保持 P0 兼容（fencing = 0）。
+        if identity.fencing > 0 {
+            let lease = identity.lease.as_ref().ok_or_else(|| {
+                AppError::new(
+                    409,
+                    format!(" 身份 '{}' 没有有效 lease；先 claim 再写", from),
+                )
+            })?;
+            if !lease_is_active(lease) {
+                return Err(AppError::new(
+                    409,
+                    format!(
+                        " lease {} 已过期（{}）；重新 claim 后再写",
+                        lease.lease_id, lease.expires_at
+                    ),
+                ));
+            }
+            if req.fencing != Some(lease.fencing) {
+                return Err(AppError::new(
+                    409,
+                    format!(
+                        " lease fencing 不匹配：当前 {}，收到 {:?}；旧持有者不能继续写",
+                        lease.fencing, req.fencing
+                    ),
+                ));
+            }
         }
 
         let mut channels = self.read_channels()?;
@@ -850,6 +1049,35 @@ fn now() -> String {
     chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()
 }
 
+fn iso_in(seconds: i64) -> String {
+    (chrono::Utc::now() + chrono::Duration::seconds(seconds))
+        .format("%Y-%m-%dT%H:%M:%S%.6fZ")
+        .to_string()
+}
+
+fn lease_is_active(lease: &Lease) -> bool {
+    chrono::DateTime::parse_from_rfc3339(&lease.expires_at)
+        .map(|d| d.with_timezone(&chrono::Utc) > chrono::Utc::now())
+        .unwrap_or(false)
+}
+
+fn ttl_seconds(body: &Json) -> Result<i64, AppError> {
+    let ttl = body.get("ttl_s").and_then(|v| v.as_i64()).unwrap_or(300);
+    if !(5..=86_400).contains(&ttl) {
+        return Err(AppError::new(422, "ttl_s 必须在 5..86400 秒之间"));
+    }
+    Ok(ttl)
+}
+
+fn required_str(body: &Json, name: &str) -> Result<String, AppError> {
+    body.get(name)
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| AppError::new(422, format!("缺少 {}", name)))
+}
+
 fn new_id(created_at: &str) -> String {
     let micros = chrono::DateTime::parse_from_rfc3339(created_at)
         .map(|d| d.timestamp_micros() as u128)
@@ -936,6 +1164,37 @@ pub async fn patch_identity(
 ) -> Result<AxJson<Json>, AppError> {
     let rec = st.comms.patch_identity(&handle, &body)?;
     Ok(AxJson(json!(rec)))
+}
+
+pub async fn claim_lease(
+    State(st): State<std::sync::Arc<AppState>>,
+    UrlPath(handle): UrlPath<String>,
+    AxJson(body): AxJson<Json>,
+) -> Result<AxJson<Json>, AppError> {
+    Ok(AxJson(st.comms.claim_lease(&handle, &body)?))
+}
+
+pub async fn heartbeat(
+    State(st): State<std::sync::Arc<AppState>>,
+    UrlPath(handle): UrlPath<String>,
+    AxJson(body): AxJson<Json>,
+) -> Result<AxJson<Json>, AppError> {
+    Ok(AxJson(st.comms.heartbeat(&handle, &body)?))
+}
+
+pub async fn release_lease(
+    State(st): State<std::sync::Arc<AppState>>,
+    UrlPath(handle): UrlPath<String>,
+    AxJson(body): AxJson<Json>,
+) -> Result<AxJson<Json>, AppError> {
+    Ok(AxJson(st.comms.release_lease(&handle, &body)?))
+}
+
+pub async fn brief(
+    State(st): State<std::sync::Arc<AppState>>,
+    UrlPath(handle): UrlPath<String>,
+) -> Result<AxJson<Json>, AppError> {
+    Ok(AxJson(st.comms.brief(&handle)?))
 }
 
 pub async fn create_channel(
@@ -1136,6 +1395,93 @@ mod tests {
             .create_channel(&json!({"slug": "paper", "topic": ""}))
             .unwrap_err();
         assert_eq!(err.status(), 422);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 租约是席位：没有 force 不能抢；force 抢走后旧 fencing 立刻被 409。
+    #[test]
+    fn lease_fencing_blocks_the_old_holder() {
+        let (s, dir) = store();
+        ident(&s, "writer");
+        let a = s
+            .claim_lease("writer", &json!({"runtime_id": "runA", "ttl_s": 60}))
+            .unwrap();
+        assert_eq!(a["lease"]["fencing"], 1);
+        let send = |fencing: i64| {
+            json!({"from": "writer", "kind": "say", "body_md": "写一节", "fencing": fencing})
+        };
+        assert!(s.post_message(LOBBY, &send(1)).is_ok());
+
+        // 没有 force，另一个 runtime 抢不走。
+        let err = s
+            .claim_lease("writer", &json!({"runtime_id": "runB", "ttl_s": 60}))
+            .unwrap_err();
+        assert_eq!(err.status(), 409);
+
+        // force 抢占：fencing 单调 +1，旧租约立即失效。
+        let b = s
+            .claim_lease("writer", &json!({"runtime_id": "runB", "ttl_s": 60, "force": true}))
+            .unwrap();
+        assert_eq!(b["lease"]["fencing"], 2);
+        let stale = s.post_message(LOBBY, &send(1)).unwrap_err();
+        assert_eq!(stale.status(), 409);
+        assert!(s.post_message(LOBBY, &send(2)).is_ok());
+
+        // 同一 runtime 重试是幂等的，不递增 fencing。
+        let again = s
+            .claim_lease("writer", &json!({"runtime_id": "runB", "ttl_s": 60}))
+            .unwrap();
+        assert_eq!(again["lease"]["fencing"], 2);
+        assert_eq!(again["reclaimed"], true);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn expired_or_released_lease_cannot_write() {
+        let (s, dir) = store();
+        ident(&s, "writer");
+        s.claim_lease("writer", &json!({"runtime_id": "runA", "ttl_s": 60}))
+            .unwrap();
+
+        // 把过期时间改成过去：写入 409，重新 claim 拿到更大 fencing。
+        {
+            let mut all = s.read_identities().unwrap();
+            all[0].lease.as_mut().unwrap().expires_at = iso_in(-1);
+            s.write_identities(&all).unwrap();
+        }
+        let send = json!({"from": "writer", "kind": "say", "body_md": "过期后", "fencing": 1});
+        assert_eq!(s.post_message(LOBBY, &send).unwrap_err().status(), 409);
+        let next = s
+            .claim_lease("writer", &json!({"runtime_id": "runB", "ttl_s": 60}))
+            .unwrap();
+        assert_eq!(next["lease"]["fencing"], 2);
+
+        // release 之后，旧 fencing 也不能再写；必须重新 claim。
+        let lease_id = next["lease"]["lease_id"].as_str().unwrap().to_string();
+        s.release_lease("writer", &json!({"lease_id": lease_id})).unwrap();
+        let after = json!({"from": "writer", "kind": "say", "body_md": "释放后", "fencing": 2});
+        assert_eq!(s.post_message(LOBBY, &after).unwrap_err().status(), 409);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn heartbeat_extends_only_the_owning_lease() {
+        let (s, dir) = store();
+        ident(&s, "writer");
+        let lease = s
+            .claim_lease("writer", &json!({"runtime_id": "runA", "ttl_s": 30}))
+            .unwrap();
+        let lease_id = lease["lease"]["lease_id"].as_str().unwrap().to_string();
+        let before = lease["lease"]["expires_at"].as_str().unwrap().to_string();
+        let hb = s
+            .heartbeat("writer", &json!({"lease_id": lease_id, "ttl_s": 120}))
+            .unwrap();
+        assert!(hb["lease"]["expires_at"].as_str().unwrap() > before.as_str());
+
+        let wrong = s
+            .heartbeat("writer", &json!({"lease_id": "lease-writer-0", "ttl_s": 120}))
+            .unwrap_err();
+        assert_eq!(wrong.status(), 409);
         fs::remove_dir_all(&dir).ok();
     }
 }

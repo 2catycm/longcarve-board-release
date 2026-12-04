@@ -109,6 +109,81 @@ def cursor_file(identity: str) -> Path:
     return d / f"{identity}.cursor"
 
 
+def lease_file(identity: str) -> Path:
+    d = repo_root() / ".longcarve" / "chat"
+    d.mkdir(parents=True, exist_ok=True)
+    return d / f"{identity}.lease.json"
+
+
+def read_lease(identity: str) -> dict:
+    path = lease_file(identity)
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def default_runtime() -> str:
+    import platform
+    return f"{platform.node()}:{os.getpid()}"
+
+
+def cmd_claim(a) -> int:
+    st, body = call(
+        "POST",
+        f"/api/chat/identities/{a.handle}/claim",
+        {"runtime_id": a.runtime or default_runtime(), "ttl_s": a.ttl, "force": a.force},
+    )
+    if st != 200:
+        return fail(st, body)
+    lease = body["lease"]
+    lease_file(a.handle).write_text(json.dumps(lease, ensure_ascii=False) + "\n")
+    print(json.dumps({"handle": a.handle, **lease}, ensure_ascii=False))
+    return EXIT_OK
+
+
+def cmd_heartbeat(a) -> int:
+    lease = read_lease(a.handle)
+    if not lease.get("lease_id"):
+        print(f"{a.handle} 没有本地 lease；先 claim", file=sys.stderr)
+        return EXIT_LEASE
+    st, body = call(
+        "POST",
+        f"/api/chat/identities/{a.handle}/heartbeat",
+        {"lease_id": lease["lease_id"], "ttl_s": a.ttl},
+    )
+    if st != 200:
+        return fail(st, body)
+    lease_file(a.handle).write_text(json.dumps(body["lease"], ensure_ascii=False) + "\n")
+    print(json.dumps(body["lease"], ensure_ascii=False))
+    return EXIT_OK
+
+
+def cmd_release(a) -> int:
+    lease = read_lease(a.handle)
+    if not lease.get("lease_id"):
+        print(f"{a.handle} 没有本地 lease", file=sys.stderr)
+        return EXIT_LEASE
+    st, body = call(
+        "POST",
+        f"/api/chat/identities/{a.handle}/release",
+        {"lease_id": lease["lease_id"]},
+    )
+    if st != 200:
+        return fail(st, body)
+    lease_file(a.handle).unlink(missing_ok=True)
+    print(json.dumps(body, ensure_ascii=False))
+    return EXIT_OK
+
+
+def cmd_brief(a) -> int:
+    st, body = call("GET", f"/api/chat/identities/{a.handle}/brief")
+    if st != 200:
+        return fail(st, body)
+    print(json.dumps(body, ensure_ascii=False, indent=2))
+    return EXIT_OK
+
+
 def cmd_login(a) -> int:
     st, body = call("GET", f"/api/chat/identities")
     if st != 200:
@@ -136,6 +211,9 @@ def cmd_login(a) -> int:
 def cmd_send(a) -> int:
     refs = [parse_ref(r) for r in (a.ref or [])]
     payload = {"from": a.from_, "kind": a.kind, "body_md": a.body, "refs": refs}
+    lease = read_lease(a.from_)
+    if lease.get("fencing"):
+        payload["fencing"] = lease["fencing"]
     st, body = call("POST", f"/api/chat/channels/{a.channel}/messages", payload)
     if st != 200:
         return fail(st, body)
@@ -233,6 +311,26 @@ def main() -> int:
     ib.add_argument("--follow", action="store_true", help="没有新消息时等到 --timeout")
     ib.add_argument("--timeout", type=int, default=30)
     ib.set_defaults(fn=cmd_inbox)
+
+    cl = sub.add_parser("claim", help="领取身份席位（租约）")
+    cl.add_argument("handle")
+    cl.add_argument("--runtime", help="持有者标识；默认 hostname:pid")
+    cl.add_argument("--ttl", type=int, default=300, help="租约秒数（5..86400）")
+    cl.add_argument("--force", action="store_true", help="抢占另一个 runtime 的活跃租约")
+    cl.set_defaults(fn=cmd_claim)
+
+    hb = sub.add_parser("heartbeat", help="续自己的租约")
+    hb.add_argument("handle")
+    hb.add_argument("--ttl", type=int, default=300)
+    hb.set_defaults(fn=cmd_heartbeat)
+
+    rl = sub.add_parser("release", help="释放自己的租约")
+    rl.add_argument("handle")
+    rl.set_defaults(fn=cmd_release)
+
+    bf = sub.add_parser("brief", help="接管前看：签名、未读、最后一条、租约状态")
+    bf.add_argument("handle")
+    bf.set_defaults(fn=cmd_brief)
 
     sub.add_parser("channels", help="列出频道").set_defaults(fn=cmd_channels)
     sub.add_parser("identities", help="列出身份").set_defaults(fn=cmd_identities)

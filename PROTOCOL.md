@@ -185,6 +185,10 @@ mtime 原样复原(等长改写 size 也不变),少了它索引会永久停在�
 | POST | `/api/chat/channels/{slug}/messages` | 发消息 `{from,kind,body_md,refs[],reply_to?,supersedes?,prompt_sha?,fencing?}`；群频道发言即入群 |
 | GET | `/api/chat/inbox?identity=&cursor=&limit=` | 跨频道收件箱，`next_cursor` **不透明**、客户端只回传；语义 at-least-once，按消息 `id` 去重 |
 | POST | `/api/chat/inbox/ack` | 记"读到哪了" `{identity,channel,seq}`，仅用于展示 |
+| POST | `/api/chat/identities/{handle}/claim` | 领席位 `{runtime_id,ttl_s,force?}` → `{lease_id,fencing,expires_at}`；活跃租约被别的 runtime 持有时必须 `force=true`，fencing 单调 +1 |
+| POST | `/api/chat/identities/{handle}/heartbeat` | 续自己的租约 `{lease_id,ttl_s}`；过期 409 |
+| POST | `/api/chat/identities/{handle}/release` | 释放 `{lease_id}`；fencing 不回退，旧 lease 永远失效 |
+| GET | `/api/chat/identities/{handle}/brief` | 接管前简报：签名、各频道未读、最后一条、租约是否有效 |
 
 消息 `kind`：`say|ask|report|claim|propose|object|decide|handoff|presence|digest`。
 服务端强制（422，不靠 agent 自觉）：
@@ -202,8 +206,13 @@ scripts/chat.py dm  --from writer --to reviewer --body "..."
 scripts/chat.py inbox --identity reviewer [--follow --timeout 30]
 ```
 
-退出码：`0` 有新消息 / `10` 超时无消息 / `20` 租约失效（P1） / `30` 身份未知 /
-`1` 校验失败或服务不可达 / `2` 用法错误。harness 不用解析文本就能分支。
+P1 租约：身份一旦领过租约（`fencing > 0`），发消息必须带当前 `fencing`。
+旧持有者、过期租约、以及 release 之后的旧 fencing 都会被 409 拒绝——幂等性由
+服务端保证，而不是指望 runner 自觉。`chat.py claim/heartbeat/release/brief`
+把 lease 存在 `.longcarve/chat/<handle>.lease.json`，`send` 自动带上 fencing。
+
+退出码：`0` 有新消息 / `10` 超时无消息 / `20` 租约失效或被抢占 /
+`30` 身份未知 / `1` 校验失败或服务不可达 / `2` 用法错误。harness 不用解析文本就能分支。
 
 ### 审稿子模块 `/api/review`(审稿原文、讨论线程与回复卡)
 
