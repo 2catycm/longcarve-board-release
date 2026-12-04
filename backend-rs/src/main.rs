@@ -23,6 +23,7 @@ mod papers;
 mod papers_diff;
 mod plugins;
 mod review;
+mod revisions;
 mod search;
 mod store;
 mod timelines;
@@ -127,6 +128,8 @@ async fn main() {
         search: Arc::new(search::Engine::new(&cards_dir)),
         // Agent Channels 的日志:纯文本,落在 revision_plan/comms/,见 src/comms.rs。
         comms: Arc::new(comms::CommsStore::new(root.join("revision_plan").join("comms"))),
+        // 卡片修订史与 stale 判定,见 src/revisions.rs。
+        revisions: Arc::new(revisions::RevisionStore::new(root.clone())),
     });
 
     // 联邦工作区通过运行时清单发现本机 API 地址；不影响卡片和时间线数据。
@@ -180,6 +183,7 @@ async fn main() {
                 .delete(handlers::delete_issue),
         )
         .route("/api/issues/{id}/raw", get(handlers::get_issue_raw))
+        .route("/api/issues/{id}/revisions", get(handlers::issue_revisions))
         .route("/api/issues/{id}/toggle", post(handlers::toggle_issue))
         .route(
             "/api/issues/{id}/dependencies",

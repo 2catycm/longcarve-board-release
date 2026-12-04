@@ -214,6 +214,29 @@ P1 租约：身份一旦领过租约（`fencing > 0`），发消息必须带当�
 退出码：`0` 有新消息 / `10` 超时无消息 / `20` 租约失效或被抢占 /
 `30` 身份未知 / `1` 校验失败或服务不可达 / `2` 用法错误。harness 不用解析文本就能分支。
 
+### 卡片修订与 freshness `/api/issues/{id}/revisions`（P2）
+
+每张卡的每次写入（建卡、PATCH、toggle）都会往
+`<repo_root>/revision_plan/comms/card_revisions.jsonl` 追加一行：
+
+```json
+{"card_id": 84, "rev": 2, "sha256": "…", "author": "writer", "at": "…",
+ "fields": ["author", "body", "validated_against"],
+ "validated_against": [{"type": "path", "path": "design/agent-channels.md", "sha256": "…"}]}
+```
+
+- `rev` 是卡内单调修订号；`sha256` 是写后卡片文件的哈希。
+- `validated_against` 记录这次修订断言过哪些前提（path 文件哈希 / commit）。
+  读取时逐条标 `fresh` / `stale` / `orphan`（文件已不存在）。
+- 写卡若带 `author`，而该身份有租约，则必须带匹配的 `fencing`——改卡和发言
+  受同一套席位约束。
+- `GET /api/issues/{id}/revisions` 返回 `current_rev` + 全部修订 + 断言状态；
+  卡被删除后仍可查，`status: missing`。
+- 聊天读接口给 card ref 补 `rev_now` 与 `drift`（`#64@r3` 读到 r5 时为 true），
+  只在读取时计算，消息日志不重写。
+- CLI：`scripts/context.py <id>` 默认打印修订史与 stale 标注，`--raw` 才给裸正文；
+  退出码 `0` 全 fresh / `10` 有 stale / `20` 有 orphan。
+
 ### 审稿子模块 `/api/review`(审稿原文、讨论线程与回复卡)
 
 审稿不是另一套数据库:讨论仍然写在 `revision_plan/cards/03_review_annotations_1107/*.md`。

@@ -33,6 +33,8 @@ pub struct AppState {
     pub search: Arc<crate::search::Engine>,
     /// Agent Channels 的日志存储。见 src/comms.rs。
     pub comms: Arc<crate::comms::CommsStore>,
+    /// 卡片修订史与 freshness。见 src/revisions.rs。
+    pub revisions: Arc<crate::revisions::RevisionStore>,
 }
 
 #[derive(Debug)]
@@ -52,6 +54,10 @@ impl AppError {
     /// 状态码。单测与需要按码分支的调用方（如 comms 的游标校验）用。
     pub fn status(&self) -> StatusCode {
         self.status
+    }
+
+    pub fn message(&self) -> &str {
+        &self.msg
     }
 }
 
@@ -114,6 +120,48 @@ fn body_bool(b: &Json, k: &str) -> Option<bool> {
         )),
         _ => None,
     }
+}
+
+fn parse_assertions(b: &Json) -> R<Vec<crate::revisions::Assertion>> {
+    let mut out = Vec::new();
+    let Some(items) = b.get("validated_against").and_then(|v| v.as_array()) else {
+        return Ok(out);
+    };
+    for item in items {
+        let kind = item
+            .get("type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("path")
+            .to_string();
+        if kind != "path" && kind != "commit" {
+            return Err(AppError::new(422, "validated_against.type 只能是 path/commit"));
+        }
+        let value = item
+            .get("path")
+            .or_else(|| item.get("id"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| AppError::new(422, "validated_against 缺少 path"))?
+            .to_string();
+        if kind == "path" {
+            if value.starts_with('/') || value.split('/').any(|p| p == "..") {
+                return Err(AppError::new(422, "validated_against.path 必须留在仓库内"));
+            }
+            let sha = item
+                .get("sha256")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if sha.len() != 64 {
+                return Err(AppError::new(422, "validated_against.sha256 必须是 64 位十六进制"));
+            }
+            out.push(crate::revisions::Assertion { kind, path: value, sha256: sha });
+        } else {
+            out.push(crate::revisions::Assertion { kind, path: value, sha256: String::new() });
+        }
+    }
+    Ok(out)
 }
 
 fn body_i64(b: &Json, k: &str) -> Option<i64> {
@@ -531,6 +579,12 @@ pub async fn create_issue(
         .store
         .create_card(meta, &body_text, group.as_deref())
         .map_err(|e| AppError::new(500, format!("建卡失败: {}", e)))?;
+    let author = body_str(&b, "creator")
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "board".into());
+    let _ = state
+        .revisions
+        .record(card.id, &card.path, &author, &["create".to_string()], vec![]);
     let mut out = reload(&state, card.id)?;
     // 把"建议补充的元信息"附在响应里(不阻止建卡),供 CLI/前端提示用户。
     if !warnings.is_empty() {
@@ -546,6 +600,29 @@ pub async fn create_issue(
 
 pub async fn get_issue(State(state): State<Arc<AppState>>, Path(id): Path<i64>) -> R<AxJson<Json>> {
     Ok(AxJson(reload(&state, id)?))
+}
+
+pub async fn issue_revisions(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> R<AxJson<Json>> {
+    // 卡被删了，修订史仍然可查：orphan 是合法状态，不是 404。
+    let snap = state.store.snapshot();
+    let card = snap.cards.get(&id).cloned();
+    let mut out = state.revisions.context(id)?;
+    if let Some(o) = out.as_object_mut() {
+        match &card {
+            Some(card) => {
+                o.insert("status".into(), json!(crate::model::meta_str(&card.meta, "status", "")));
+                o.insert("title".into(), json!(crate::model::meta_str(&card.meta, "title", "")));
+            }
+            None => {
+                o.insert("status".into(), json!("missing"));
+                o.insert("title".into(), json!(""));
+            }
+        }
+    }
+    Ok(AxJson(out))
 }
 
 pub async fn get_issue_raw(
@@ -758,7 +835,23 @@ pub async fn patch_issue(
     if let Some(v) = body_str(&b, "status") {
         set_status(&state, &mut card, &v)?;
     }
+    let author = body_str(&b, "author").unwrap_or_else(|| "board".into());
+    if let Some(h) = body_str(&b, "author") {
+        // "board"/"system" 是看板自身的写者，不是可领租约的席位。
+        if h != "board" && h != "system" {
+            state.comms.check_writer(&h, body_i64(&b, "fencing"))?;
+        }
+    }
+    let assertions = parse_assertions(&b)?;
     save_card(&state, &mut card)?;
+    let fields: Vec<String> = b
+        .as_object()
+        .map(|o| o.keys().cloned().collect())
+        .unwrap_or_default();
+    state
+        .revisions
+        .record(id, &card.path, &author, &fields, assertions)
+        .map_err(|e| AppError::new(500, format!("卡片已写入，但修订未记录：{}", e.message())))?;
     Ok(AxJson(reload(&state, id)?))
 }
 
@@ -785,6 +878,10 @@ pub async fn toggle_issue(
     let new_status = if going_done { "done" } else { "todo" };
     set_status(&state, &mut card, new_status)?;
     save_card(&state, &mut card)?;
+    state
+        .revisions
+        .record(id, &card.path, "board", &["status".to_string()], vec![])
+        .map_err(|e| AppError::new(500, format!("状态已写入，但修订未记录：{}", e.message())))?;
     Ok(AxJson(reload(&state, id)?))
 }
 

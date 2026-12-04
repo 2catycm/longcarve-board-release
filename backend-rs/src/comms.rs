@@ -555,6 +555,32 @@ impl CommsStore {
         }))
     }
 
+    /// 卡片写操作的租约检查（P2）：有租约的身份改卡也必须带当前 fencing。
+    pub fn check_writer(&self, handle: &str, fencing: Option<i64>) -> Result<(), AppError> {
+        let handle = norm_handle(handle)?;
+        let ids = self.read_identities()?;
+        let identity = ids
+            .iter()
+            .find(|i| i.handle == handle)
+            .ok_or_else(|| AppError::new(404, format!("身份 '{}' 未知", handle)))?;
+        if identity.fencing > 0 {
+            let lease = identity
+                .lease
+                .as_ref()
+                .ok_or_else(|| AppError::new(409, format!(" lease：身份 '{}' 没有有效租约", handle)))?;
+            if !lease_is_active(lease) {
+                return Err(AppError::new(409, format!(" lease {} 已过期", lease.lease_id)));
+            }
+            if fencing != Some(lease.fencing) {
+                return Err(AppError::new(
+                    409,
+                    format!(" lease fencing 不匹配：当前 {}", lease.fencing),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     // ---------- 频道 ----------
 
     pub fn create_channel(&self, body: &Json) -> Result<Channel, AppError> {
@@ -1141,6 +1167,29 @@ fn json_err(e: serde_json::Error) -> AppError {
     AppError::new(500, format!("comms 存储格式坏了：{}", e))
 }
 
+/// 读取时给 card ref 补 `rev_now`/`drift`。日志本身不重写（消息不可编辑）。
+fn annotate_refs(st: &AppState, out: &mut Json) {
+    let Some(msgs) = out.get_mut("messages").and_then(|v| v.as_array_mut()) else {
+        return;
+    };
+    let mut current = std::collections::BTreeMap::new();
+    for m in msgs.iter() {
+        if let Some(refs) = m.get("refs").and_then(|r| r.as_array()) {
+            for r in refs {
+                if r.get("type").and_then(|v| v.as_str()) != Some("card") {
+                    continue;
+                }
+                if let Some(id) = r.get("id").and_then(|v| v.as_str()).and_then(|s| s.parse::<i64>().ok()) {
+                    current.entry(id).or_insert_with(|| st.revisions.current_rev(id));
+                }
+            }
+        }
+    }
+    for m in msgs.iter_mut() {
+        st.revisions.annotate_message(m, &current);
+    }
+}
+
 // ---------- HTTP ----------
 
 pub async fn create_identity(
@@ -1240,7 +1289,9 @@ pub async fn list_messages(
     if limit == 0 || limit > 500 {
         return Err(AppError::new(422, "limit must be within 1..500"));
     }
-    Ok(AxJson(st.comms.list_messages(&slug, after, limit)?))
+    let mut out = st.comms.list_messages(&slug, after, limit)?;
+    annotate_refs(&st, &mut out);
+    Ok(AxJson(out))
 }
 
 pub async fn post_message(
@@ -1255,7 +1306,9 @@ pub async fn inbox(
     State(st): State<std::sync::Arc<AppState>>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Result<AxJson<Json>, AppError> {
-    Ok(AxJson(st.comms.inbox(&q)?))
+    let mut out = st.comms.inbox(&q)?;
+    annotate_refs(&st, &mut out);
+    Ok(AxJson(out))
 }
 
 pub async fn ack(
