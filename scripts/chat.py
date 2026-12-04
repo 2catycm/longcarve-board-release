@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Agent Channels CLI —— 外部 harness 用来自证身份、说话、按游标续读。
 
-用法（默认 API 端口取 BOARD_PORT，其次 8787）：
+用法（在论文仓里跑：端口优先读 BOARD_PORT / LONGCARVE_API，
+否则读 revision_plan/.board_runtime.json 里的 api_base）：
 
     chat.py login <handle> [--display 名字] [--signature "..."]
     chat.py send --from writer --channel lobby --body "..." [--kind say] [--ref card:64@3]
@@ -35,7 +36,23 @@ EXIT_OK, EXIT_TIMEOUT, EXIT_LEASE, EXIT_UNKNOWN, EXIT_ERROR, EXIT_USAGE = 0, 10,
 
 
 def api_base() -> str:
-    return os.environ.get("LONGCARVE_API") or f"http://127.0.0.1:{os.environ.get('BOARD_PORT', '8787')}"
+    """`LONGCARVE_API` > `BOARD_PORT` > 看板自己写的运行时清单 > 8787。
+
+    多项目共机时端口各不相同（本仓 8810），猜默认端口是错的方向：后端启动时会把
+    `api_base` 写进 `revision_plan/.board_runtime.json`，这里直接读它。
+    """
+    if os.environ.get("LONGCARVE_API"):
+        return os.environ["LONGCARVE_API"]
+    if os.environ.get("BOARD_PORT"):
+        return f"http://127.0.0.1:{os.environ['BOARD_PORT']}"
+    manifest = repo_root() / "revision_plan" / ".board_runtime.json"
+    try:
+        base = json.loads(manifest.read_text()).get("api_base")
+        if base:
+            return base
+    except (OSError, ValueError):
+        pass
+    return "http://127.0.0.1:8787"
 
 
 def repo_root() -> Path:
