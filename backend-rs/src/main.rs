@@ -12,6 +12,7 @@ mod ai_fill;
 mod api;
 mod auth;
 mod board;
+mod comms;
 mod core;
 mod decisions;
 mod doctor;
@@ -124,6 +125,8 @@ async fn main() {
         focus_path,
         ai_commit: Arc::new(ai_commit::AiCommit::new()),
         search: Arc::new(search::Engine::new(&cards_dir)),
+        // Agent Channels 的日志:纯文本,落在 revision_plan/comms/,见 src/comms.rs。
+        comms: Arc::new(comms::CommsStore::new(root.join("revision_plan").join("comms"))),
     });
 
     // 联邦工作区通过运行时清单发现本机 API 地址；不影响卡片和时间线数据。
@@ -213,6 +216,26 @@ async fn main() {
                 .patch(handlers::patch_timeline)
                 .delete(handlers::delete_timeline),
         )
+        // Agent Channels P0: 身份 / 频道 / 消息 / 游标 inbox。见 src/comms.rs 与 design/agent-channels.md。
+        .route(
+            "/api/chat/identities",
+            get(comms::list_identities).post(comms::create_identity),
+        )
+        .route(
+            "/api/chat/identities/{handle}",
+            axum::routing::patch(comms::patch_identity),
+        )
+        .route(
+            "/api/chat/channels",
+            get(comms::list_channels).post(comms::create_channel),
+        )
+        .route("/api/chat/channels/{slug}/join", post(comms::join_channel))
+        .route(
+            "/api/chat/channels/{slug}/messages",
+            get(comms::list_messages).post(comms::post_message),
+        )
+        .route("/api/chat/inbox", get(comms::inbox))
+        .route("/api/chat/inbox/ack", post(comms::ack))
         .route("/api/next", get(handlers::next_issues))
         // 检索: BM25 + 向量混合。改检索逻辑看 src/search.rs。
         .route("/api/search", get(handlers::search_cards))

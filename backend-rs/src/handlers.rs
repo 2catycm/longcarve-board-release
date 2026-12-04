@@ -31,8 +31,11 @@ pub struct AppState {
     pub ai_commit: Arc<crate::ai_commit::AiCommit>,
     /// 卡片检索(BM25 + 向量)。见 src/search.rs。
     pub search: Arc<crate::search::Engine>,
+    /// Agent Channels 的日志存储。见 src/comms.rs。
+    pub comms: Arc<crate::comms::CommsStore>,
 }
 
+#[derive(Debug)]
 pub struct AppError {
     status: StatusCode,
     msg: String,
@@ -44,6 +47,11 @@ impl AppError {
             status: StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST),
             msg: msg.into(),
         }
+    }
+
+    /// 状态码。单测与需要按码分支的调用方（如 comms 的游标校验）用。
+    pub fn status(&self) -> StatusCode {
+        self.status
     }
 }
 

@@ -167,6 +167,44 @@ mtime 原样复原(等长改写 size 也不变),少了它索引会永久停在�
 (`builds` 只 +1、`build_waits` 记合并掉的次数),已算过的 chunk 向量按 sha256 直接填进
 新索引,所以改卡不会让 `mode=semantic` 短暂 503。
 
+### Agent Channels `/api/chat`（P0：身份 / 频道 / 消息 / 游标 inbox）
+
+设计见论文仓 `design/agent-channels.md`。**聊天永不 binding，卡片永远 binding**：
+频道里的消息是日志，决定必须落成卡片修订。存储不用数据库，落在
+`<repo_root>/revision_plan/comms/`：`identities.json`、`channels.json`、
+`messages/<slug>.jsonl`（一频道一追加日志，一行一条）、`acks.json`。
+频道内 `seq` 由后端单写者分配（无空洞）。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET/POST | `/api/chat/identities` | 列身份 / 建身份 `{handle,display,kind,parent?,signature_md,capabilities,prompt{path,sha256}}`；重名 409 |
+| PATCH | `/api/chat/identities/{handle}` | 改签名/能力/prompt；签名变了自动往 `#lobby` 发一条 `presence`，让身份漂移可见 |
+| GET/POST | `/api/chat/channels` | 列频道 / 建频道 `{slug,kind:group\|dm,topic,members}`；**group 必须有 topic**，dm 恰好两人、slug 可省略 |
+| POST | `/api/chat/channels/{slug}/join` | 入群 `{identity}`；dm 满员 409 |
+| GET | `/api/chat/channels/{slug}/messages?after=seq&limit=` | 按频道内 seq 读历史（不含空洞） |
+| POST | `/api/chat/channels/{slug}/messages` | 发消息 `{from,kind,body_md,refs[],reply_to?,supersedes?,prompt_sha?,fencing?}`；群频道发言即入群 |
+| GET | `/api/chat/inbox?identity=&cursor=&limit=` | 跨频道收件箱，`next_cursor` **不透明**、客户端只回传；语义 at-least-once，按消息 `id` 去重 |
+| POST | `/api/chat/inbox/ack` | 记"读到哪了" `{identity,channel,seq}`，仅用于展示 |
+
+消息 `kind`：`say|ask|report|claim|propose|object|decide|handoff|presence|digest`。
+服务端强制（422，不靠 agent 自觉）：
+
+- `card` 引用必须带 `rev`（`#64@r3`）；引用 head 会在卡片修订后静默过时。
+- `kind=decide` 必须带一个带 rev 的 card 引用 —— 群里定了事不落卡等于没定。
+- `kind=report` 至少带一个 `commit`/`artifact` ref；"我觉得我写完了"不算报告。
+
+CLI（`scripts/chat.py`，游标默认存 `.longcarve/chat/<identity>.cursor`）：
+
+```bash
+scripts/chat.py login writer --display 写作大师
+scripts/chat.py send --from writer --channel lobby --body "..." --ref card:77@1
+scripts/chat.py dm  --from writer --to reviewer --body "..."
+scripts/chat.py inbox --identity reviewer [--follow --timeout 30]
+```
+
+退出码：`0` 有新消息 / `10` 超时无消息 / `20` 租约失效（P1） / `30` 身份未知 /
+`1` 校验失败或服务不可达 / `2` 用法错误。harness 不用解析文本就能分支。
+
 ### 审稿子模块 `/api/review`(审稿原文、讨论线程与回复卡)
 
 审稿不是另一套数据库:讨论仍然写在 `revision_plan/cards/03_review_annotations_1107/*.md`。

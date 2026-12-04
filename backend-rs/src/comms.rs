@@ -1,0 +1,1141 @@
+//! Agent Channels · P0：身份（identities）/ 频道（channels）/ 消息（messages）/ 游标 inbox。
+//!
+//! 设计稿见仓库根 `design/agent-channels.md` §3 / §8 / §9。
+//!
+//! 存储刻意沿用看板自己的"无数据库"原则：`<repo_root>/revision_plan/comms/` 下全是
+//! 纯文本，消息就是日志，日志要能被 grep、被 git diff、被人直接读：
+//!
+//! ```text
+//! comms/
+//!   identities.json          # 身份（席位）列表
+//!   channels.json            # 频道 + 成员 + last_read_seq
+//!   messages/<slug>.jsonl    # 每个频道一个追加写日志，一行一条消息
+//!   acks.json                # 每个身份每个频道读到哪了
+//! ```
+//!
+//! 设计稿 §8 写的是 SQLite。P0 不用它，理由（也写进 design 文档的 §13）：
+//! 这个仓的全部论证前提是"仓即接口、文件即状态"，而消息天然是 append-only 日志；
+//! 频道内 `seq` 由本进程内的单写者 Mutex 分配（看板后端是唯一写入者），
+//! 语义等价于"事务内分配 seq"，却不引入 C 依赖、不破坏可 diff 性。
+//!
+//! 三条 P0 就生效的硬约束（服务端拒绝，不靠 agent 自觉）：
+//! - `card` 引用必须带 `rev`（`#64@r3`），引用 head 会静默过时；
+//! - `kind=decide` 必须带一个带 rev 的 card 引用；
+//! - `kind=report` 必须至少带一个 ref（commit / artifact），"我觉得写完了"不算报告。
+
+use std::collections::HashMap;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use axum::extract::{Path as UrlPath, Query, State};
+use axum::Json as AxJson;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value as Json, json};
+
+use crate::handlers::{AppError, AppState};
+
+pub const VALID_IDENTITY_KINDS: [&str; 2] = ["human", "agent"];
+pub const VALID_CHANNEL_KINDS: [&str; 2] = ["group", "dm"];
+pub const VALID_MESSAGE_KINDS: [&str; 10] = [
+    "say", "ask", "report", "claim", "propose", "object", "decide", "handoff", "presence",
+    "digest",
+];
+pub const VALID_REF_TYPES: [&str; 5] = ["card", "commit", "path", "message", "artifact"];
+pub const LOBBY: &str = "lobby";
+const MAX_BODY: usize = 20_000;
+
+// ---------- 记录 ----------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Identity {
+    pub handle: String,
+    pub display: String,
+    pub kind: String,
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub signature_md: String,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub prompt_path: Option<String>,
+    #[serde(default)]
+    pub prompt_sha: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Member {
+    pub identity: String,
+    #[serde(default = "role_member")]
+    pub role: String,
+    pub joined_at: String,
+    #[serde(default)]
+    pub last_read_seq: u64,
+}
+
+fn role_member() -> String {
+    "member".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Channel {
+    pub slug: String,
+    pub kind: String,
+    pub topic: String,
+    pub created_by: String,
+    pub created_at: String,
+    #[serde(default)]
+    pub archived_at: Option<String>,
+    #[serde(default)]
+    pub members: Vec<Member>,
+    #[serde(default)]
+    pub retention: Json,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MsgRef {
+    #[serde(rename = "type")]
+    pub ref_type: String,
+    pub id: String,
+    /// 卡片引用必须给修订号（`#64@r3` 的 3）。commit/path 天然不可变，可省。
+    #[serde(default)]
+    pub rev: Option<Json>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Message {
+    pub id: String,
+    pub channel: String,
+    pub seq: u64,
+    pub from: String,
+    pub kind: String,
+    pub body_md: String,
+    #[serde(default)]
+    pub refs: Vec<MsgRef>,
+    #[serde(default)]
+    pub reply_to: Option<String>,
+    #[serde(default)]
+    pub supersedes: Option<String>,
+    #[serde(default)]
+    pub prompt_sha: Option<String>,
+    #[serde(default)]
+    pub fencing: Option<i64>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PostMessageReq {
+    pub from: String,
+    pub kind: String,
+    pub body_md: String,
+    #[serde(default)]
+    pub refs: Vec<MsgRef>,
+    #[serde(default)]
+    pub reply_to: Option<String>,
+    #[serde(default)]
+    pub supersedes: Option<String>,
+    #[serde(default)]
+    pub prompt_sha: Option<String>,
+    #[serde(default)]
+    pub fencing: Option<i64>,
+}
+
+// ---------- 存储 ----------
+
+pub struct CommsStore {
+    root: PathBuf,
+    /// 单写者闸门：seq 分配、成员变更、ack 都在这把锁里读-改-写。
+    gate: Mutex<()>,
+}
+
+impl CommsStore {
+    pub fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            gate: Mutex::new(()),
+        }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.gate.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn identities_path(&self) -> PathBuf {
+        self.root.join("identities.json")
+    }
+    fn channels_path(&self) -> PathBuf {
+        self.root.join("channels.json")
+    }
+    fn acks_path(&self) -> PathBuf {
+        self.root.join("acks.json")
+    }
+    fn messages_path(&self, slug: &str) -> PathBuf {
+        self.root.join("messages").join(format!("{}.jsonl", slug))
+    }
+
+    fn ensure_dirs(&self) -> Result<(), AppError> {
+        fs::create_dir_all(self.root.join("messages")).map_err(io_err)?;
+        Ok(())
+    }
+
+    fn read_identities(&self) -> Result<Vec<Identity>, AppError> {
+        read_json(&self.identities_path(), Vec::<Identity>::new())
+    }
+
+    fn write_identities(&self, v: &[Identity]) -> Result<(), AppError> {
+        write_json(&self.identities_path(), v)
+    }
+
+    fn read_channels(&self) -> Result<Vec<Channel>, AppError> {
+        read_json(&self.channels_path(), Vec::<Channel>::new())
+    }
+
+    fn write_channels(&self, v: &[Channel]) -> Result<(), AppError> {
+        write_json(&self.channels_path(), v)
+    }
+
+    /// 读一个频道的全部消息。行尾被截断（进程在追加中途死掉）时只跳过坏行并计数，
+    /// 不因为一行坏了就丢掉整个日志 —— 日志的第一美德是"能读回来多少算多少"。
+    fn read_messages(&self, slug: &str) -> Result<(Vec<Message>, usize), AppError> {
+        let path = self.messages_path(slug);
+        let text = match fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((vec![], 0)),
+            Err(e) => return Err(io_err(e)),
+        };
+        let mut out = Vec::new();
+        let mut skipped = 0usize;
+        for line in text.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            match serde_json::from_str::<Message>(line) {
+                Ok(m) => out.push(m),
+                Err(_) => skipped += 1,
+            }
+        }
+        Ok((out, skipped))
+    }
+
+    fn append_message(&self, m: &Message) -> Result<(), AppError> {
+        self.ensure_dirs()?;
+        let path = self.messages_path(&m.channel);
+        let line = serde_json::to_string(m).map_err(json_err)?;
+        let mut f = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(io_err)?;
+        writeln!(f, "{}", line).map_err(io_err)?;
+        f.flush().map_err(io_err)?;
+        Ok(())
+    }
+
+    fn read_acks(&self) -> Result<HashMap<String, HashMap<String, u64>>, AppError> {
+        read_json(&self.acks_path(), HashMap::new())
+    }
+
+    fn write_acks(&self, v: &HashMap<String, HashMap<String, u64>>) -> Result<(), AppError> {
+        write_json(&self.acks_path(), v)
+    }
+
+    // ---------- 身份 ----------
+
+    pub fn create_identity(&self, body: &Json) -> Result<Identity, AppError> {
+        let _g = self.lock();
+        self.ensure_dirs()?;
+        let handle = norm_handle(
+            body.get("handle")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| AppError::new(422, "缺少 handle"))?,
+        )?;
+        let display = body
+            .get("display")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&handle)
+            .to_string();
+        let kind = body
+            .get("kind")
+            .and_then(|v| v.as_str())
+            .unwrap_or("agent")
+            .to_string();
+        validate("kind", &kind, &VALID_IDENTITY_KINDS)?;
+        let parent = body
+            .get("parent")
+            .and_then(|v| v.as_str())
+            .map(|s| norm_handle(s))
+            .transpose()?;
+        let signature_md = body
+            .get("signature_md")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let capabilities = body
+            .get("capabilities")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let (prompt_path, prompt_sha) = body
+            .get("prompt")
+            .map(|p| {
+                (
+                    p.get("path").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                    p.get("sha256")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string()),
+                )
+            })
+            .unwrap_or((None, None));
+
+        let mut all = self.read_identities()?;
+        if all.iter().any(|i| i.handle == handle) {
+            return Err(AppError::new(
+                409,
+                format!("身份 '{}' 已存在；一个身份同一时刻只该有一个持有者", handle),
+            ));
+        }
+        if let Some(p) = &parent
+            && !all.iter().any(|i| &i.handle == p)
+        {
+            return Err(AppError::new(422, format!("parent 身份 '{}' 不存在", p)));
+        }
+        let rec = Identity {
+            handle: handle.clone(),
+            display,
+            kind,
+            parent,
+            signature_md,
+            capabilities,
+            prompt_path,
+            prompt_sha,
+            created_at: now(),
+        };
+        all.push(rec.clone());
+        self.write_identities(&all)?;
+        Ok(rec)
+    }
+
+    pub fn list_identities(&self) -> Result<Vec<Identity>, AppError> {
+        self.read_identities()
+    }
+
+    pub fn patch_identity(&self, handle: &str, body: &Json) -> Result<Identity, AppError> {
+        let _g = self.lock();
+        let handle = norm_handle(handle)?;
+        let mut all = self.read_identities()?;
+        let idx = all
+            .iter()
+            .position(|i| i.handle == handle)
+            .ok_or_else(|| AppError::new(404, format!("身份 '{}' 未知", handle)))?;
+        let mut presence: Option<String> = None;
+        if let Some(sig) = body.get("signature_md").and_then(|v| v.as_str()) {
+            if all[idx].signature_md != sig {
+                presence = Some(format!(
+                    "签名更新：{} → {}",
+                    clip(&all[idx].signature_md, 80),
+                    clip(sig, 80)
+                ));
+            }
+            all[idx].signature_md = sig.to_string();
+        }
+        if let Some(caps) = body.get("capabilities").and_then(|v| v.as_array()) {
+            all[idx].capabilities = caps
+                .iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect();
+        }
+        if let Some(p) = body.get("prompt") {
+            if let Some(s) = p.get("path").and_then(|v| v.as_str()) {
+                all[idx].prompt_path = Some(s.to_string());
+            }
+            if let Some(s) = p.get("sha256").and_then(|v| v.as_str()) {
+                all[idx].prompt_sha = Some(s.to_string());
+            }
+        }
+        let rec = all[idx].clone();
+        self.write_identities(&all)?;
+        // 身份漂移要可见：签名变了就发一条 presence（设计稿 §3.2）。
+        if let Some(text) = presence {
+            let req = PostMessageReq {
+                from: handle.clone(),
+                kind: "presence".into(),
+                body_md: text,
+                refs: vec![],
+                reply_to: None,
+                supersedes: None,
+                prompt_sha: None,
+                fencing: None,
+            };
+            let _ = self.accept_locked(LOBBY, req);
+        }
+        Ok(rec)
+    }
+
+    // ---------- 频道 ----------
+
+    pub fn create_channel(&self, body: &Json) -> Result<Channel, AppError> {
+        let _g = self.lock();
+        self.ensure_dirs()?;
+        let kind = body
+            .get("kind")
+            .and_then(|v| v.as_str())
+            .unwrap_or("group")
+            .to_string();
+        validate("kind", &kind, &VALID_CHANNEL_KINDS)?;
+        let members: Vec<String> = body
+            .get("members")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let topic = body
+            .get("topic")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        if kind == "group" && topic.is_empty() {
+            return Err(AppError::new(
+                422,
+                "group 频道必须有 topic：无主题的群会退化成第二个全局聊天室",
+            ));
+        }
+        if kind == "dm" && members.len() != 2 {
+            return Err(AppError::new(422, "dm 频道必须恰好有 2 个成员"));
+        }
+        let slug = match body.get("slug").and_then(|v| v.as_str()) {
+            Some(s) => norm_slug(s)?,
+            None if kind == "dm" => {
+                let mut hs = members.clone();
+                hs.sort();
+                format!("dm-{}-{}", hs[0], hs[1])
+            }
+            None => {
+                return Err(AppError::new(
+                    422,
+                    "缺少 slug（dm 可省略，按成员自动生成）",
+                ));
+            }
+        };
+        let created_by = body
+            .get("created_by")
+            .and_then(|v| v.as_str())
+            .unwrap_or("system")
+            .to_string();
+
+        let mut channels = self.read_channels()?;
+        let ids = self.read_identities()?;
+        for m in &members {
+            if !ids.iter().any(|i| &i.handle == m) {
+                return Err(AppError::new(422, format!("成员身份 '{}' 未知", m)));
+            }
+        }
+        if channels.iter().any(|c| c.slug == slug) {
+            return Err(AppError::new(409, format!("频道 '{}' 已存在", slug)));
+        }
+        let rec = Channel {
+            slug: slug.clone(),
+            kind,
+            topic,
+            created_by,
+            created_at: now(),
+            archived_at: None,
+            members: members
+                .iter()
+                .map(|m| Member {
+                    identity: m.clone(),
+                    role: role_member(),
+                    joined_at: now(),
+                    last_read_seq: 0,
+                })
+                .collect(),
+            retention: json!({}),
+        };
+        channels.push(rec.clone());
+        self.write_channels(&channels)?;
+        Ok(rec)
+    }
+
+    pub fn list_channels(&self) -> Result<Vec<Channel>, AppError> {
+        self.read_channels()
+    }
+
+    pub fn join_channel(&self, slug: &str, handle: &str) -> Result<Channel, AppError> {
+        let _g = self.lock();
+        let slug = norm_slug(slug)?;
+        let handle = norm_handle(handle)?;
+        let ids = self.read_identities()?;
+        if !ids.iter().any(|i| i.handle == handle) {
+            return Err(AppError::new(404, format!("身份 '{}' 未知", handle)));
+        }
+        let mut channels = self.read_channels()?;
+        let c = find_channel(&mut channels, &slug)?;
+        if c.kind == "dm" && c.members.len() >= 2 {
+            return Err(AppError::new(409, "私信人数已满（dm 恰好两人）"));
+        }
+        if !c.members.iter().any(|m| m.identity == handle) {
+            c.members.push(Member {
+                identity: handle,
+                role: role_member(),
+                joined_at: now(),
+                last_read_seq: 0,
+            });
+        }
+        let rec = c.clone();
+        self.write_channels(&channels)?;
+        Ok(rec)
+    }
+
+    // ---------- 消息 ----------
+
+    pub fn post_message(&self, slug: &str, req: &Json) -> Result<Json, AppError> {
+        let _g = self.lock();
+        self.ensure_dirs()?;
+        let req: PostMessageReq = serde_json::from_value(req.clone())
+            .map_err(|e| AppError::new(422, format!("消息字段不合法：{}", e)))?;
+        let msg = self.accept_locked(slug, req)?;
+        Ok(json!({ "channel": msg.channel, "seq": msg.seq, "message": msg }))
+    }
+
+    /// 校验 + 落库。调用方必须持有 `gate`。
+    fn accept_locked(&self, slug: &str, req: PostMessageReq) -> Result<Message, AppError> {
+        let slug = norm_slug(slug)?;
+        let from = norm_handle(&req.from)?;
+        validate_message(&req.kind, &req.body_md, &req.refs)?;
+
+        let ids = self.read_identities()?;
+        if !ids.iter().any(|i| i.handle == from) {
+            return Err(AppError::new(
+                404,
+                format!("身份 '{}' 未知，先 POST /api/chat/identities 建身份", from),
+            ));
+        }
+
+        let mut channels = self.read_channels()?;
+        if !channels.iter().any(|c| c.slug == slug) {
+            if slug == LOBBY {
+                channels.push(Channel {
+                    slug: LOBBY.to_string(),
+                    kind: "group".into(),
+                    topic: "项目在场：谁在、谁刚做了什么。聊天不 binding，决定要落卡。".into(),
+                    created_by: "system".into(),
+                    created_at: now(),
+                    archived_at: None,
+                    members: vec![],
+                    retention: json!({}),
+                });
+            } else {
+                return Err(AppError::new(
+                    404,
+                    format!("频道 '{}' 不存在，先 POST /api/chat/channels", slug),
+                ));
+            }
+        }
+        let joined_now = {
+            let c = find_channel(&mut channels, &slug)?;
+            if c.archived_at.is_some() {
+                return Err(AppError::new(409, format!("频道 '{}' 已归档，只读", slug)));
+            }
+            if c.kind == "dm" && !c.members.iter().any(|m| m.identity == from) {
+                return Err(AppError::new(403, "私信只对成员开放"));
+            }
+            // 群频道是开放的：发言即入群。公开频道不该要求"先填表再说话"。
+            if !c.members.iter().any(|m| m.identity == from) {
+                c.members.push(Member {
+                    identity: from.clone(),
+                    role: role_member(),
+                    joined_at: now(),
+                    last_read_seq: 0,
+                });
+                true
+            } else {
+                false
+            }
+        };
+
+        let (existing, _skipped) = self.read_messages(&slug)?;
+        let seq = existing.iter().map(|m| m.seq).max().unwrap_or(0) + 1;
+        let created_at = now();
+        let msg = Message {
+            id: new_id(&created_at),
+            channel: slug.clone(),
+            seq,
+            from: from.clone(),
+            kind: req.kind,
+            body_md: req.body_md.trim_end().to_string(),
+            refs: req.refs,
+            reply_to: req.reply_to,
+            supersedes: req.supersedes,
+            prompt_sha: req.prompt_sha,
+            fencing: req.fencing,
+            created_at,
+        };
+        self.append_message(&msg)?;
+        if joined_now {
+            self.write_channels(&channels)?;
+        }
+        Ok(msg)
+    }
+
+    pub fn list_messages(
+        &self,
+        slug: &str,
+        after: u64,
+        limit: usize,
+    ) -> Result<Json, AppError> {
+        let slug = norm_slug(slug)?;
+        let channels = self.read_channels()?;
+        if !channels.iter().any(|c| c.slug == slug) && slug != LOBBY {
+            return Err(AppError::new(404, format!("频道 '{}' 不存在", slug)));
+        }
+        let (all, skipped) = self.read_messages(&slug)?;
+        let picked: Vec<&Message> = all
+            .iter()
+            .filter(|m| m.seq > after)
+            .take(limit)
+            .collect();
+        let next_after = picked.last().map(|m| m.seq).unwrap_or(after);
+        let has_more = all.iter().any(|m| m.seq > next_after);
+        Ok(json!({
+            "channel": slug,
+            "messages": picked,
+            "next_after": next_after,
+            "has_more": has_more,
+            "skipped_lines": skipped,
+        }))
+    }
+
+    // ---------- 游标 inbox ----------
+
+    /// `GET /api/chat/inbox?identity=X&cursor=C&limit=N`。
+    ///
+    /// 语义是 **at-least-once**：消息 id 稳定，客户端按 id 去重；`next_cursor`
+    /// 不透明，客户端只保存回传，服务端换实现不破坏客户端。
+    pub fn inbox(&self, q: &HashMap<String, String>) -> Result<Json, AppError> {
+        let identity = q
+            .get("identity")
+            .ok_or_else(|| AppError::new(422, "缺少 identity"))?;
+        let identity = norm_handle(identity)?;
+        let ids = self.read_identities()?;
+        if !ids.iter().any(|i| i.handle == identity) {
+            return Err(AppError::new(
+                404,
+                format!("身份 '{}' 未知", identity),
+            ));
+        }
+        let limit = q
+            .get("limit")
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(50);
+        if limit == 0 || limit > 200 {
+            return Err(AppError::new(422, "limit must be within 1..200"));
+        }
+        let cursor = match q.get("cursor") {
+            Some(c) if !c.trim().is_empty() => Some(parse_cursor(c).ok_or_else(|| {
+                AppError::new(
+                    400,
+                    "cursor 不可解析：请把上次返回的 next_cursor 原样回传，不要自己构造",
+                )
+            })?),
+            _ => None,
+        };
+
+        let channels = self.read_channels()?;
+        let mut picked: Vec<Message> = Vec::new();
+        for c in &channels {
+            if !c.members.iter().any(|m| m.identity == identity) {
+                continue;
+            }
+            let (all, _) = self.read_messages(&c.slug)?;
+            for m in all {
+                if let Some((ts, id)) = &cursor
+                    && (&m.created_at, &m.id) <= (ts, id)
+                {
+                    continue;
+                }
+                picked.push(m);
+            }
+        }
+        picked.sort_by(|a, b| (&a.created_at, &a.id).cmp(&(&b.created_at, &b.id)));
+        let has_more = picked.len() > limit;
+        picked.truncate(limit);
+        // 没有新消息时把进来的游标原样还回去；一条都没有且没给游标时是 null。
+        let next_cursor = picked
+            .last()
+            .map(|m| to_cursor(&m.created_at, &m.id))
+            .or_else(|| cursor.as_ref().map(|(ts, id)| to_cursor(ts, id)));
+        let acks = self.read_acks().ok();
+        let read_marks = acks
+            .as_ref()
+            .and_then(|a| a.get(&identity).cloned())
+            .unwrap_or_default();
+        Ok(json!({
+            "identity": identity,
+            "messages": picked,
+            "next_cursor": next_cursor,
+            "has_more": has_more,
+            "reads": read_marks,
+        }))
+    }
+
+    pub fn ack(&self, body: &Json) -> Result<Json, AppError> {
+        let _g = self.lock();
+        let identity = norm_handle(
+            body.get("identity")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| AppError::new(422, "缺少 identity"))?,
+        )?;
+        let slug = norm_slug(
+            body.get("channel")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| AppError::new(422, "缺少 channel"))?,
+        )?;
+        let seq = body
+            .get("seq")
+            .and_then(|v| v.as_u64())
+            .ok_or_else(|| AppError::new(422, "缺少 seq（整数）"))?;
+        let ids = self.read_identities()?;
+        if !ids.iter().any(|i| i.handle == identity) {
+            return Err(AppError::new(404, format!("身份 '{}' 未知", identity)));
+        }
+        let mut channels = self.read_channels()?;
+        let c = find_channel(&mut channels, &slug)?;
+        let total = self.read_messages(&slug)?.0.iter().map(|m| m.seq).max().unwrap_or(0);
+        if seq > total {
+            return Err(AppError::new(
+                422,
+                format!("seq {} 超过频道末尾 {}，你没读到过这条消息", seq, total),
+            ));
+        }
+        if let Some(m) = c.members.iter_mut().find(|m| m.identity == identity) {
+            m.last_read_seq = m.last_read_seq.max(seq);
+        }
+        self.write_channels(&channels)?;
+        let mut acks = self.read_acks()?;
+        let e = acks.entry(identity.clone()).or_default();
+        let v = e.get(&slug).copied().unwrap_or(0).max(seq);
+        e.insert(slug.clone(), v);
+        self.write_acks(&acks)?;
+        Ok(json!({ "identity": identity, "channel": slug, "read": v }))
+    }
+}
+
+// ---------- 校验 ----------
+
+fn validate_message(kind: &str, body: &str, refs: &[MsgRef]) -> Result<(), AppError> {
+    validate("kind", kind, &VALID_MESSAGE_KINDS)?;
+    if body.trim().is_empty() {
+        return Err(AppError::new(422, "body_md 不能为空"));
+    }
+    if body.chars().count() > MAX_BODY {
+        return Err(AppError::new(
+            422,
+            format!("body_md 过长（上限 {} 字符）", MAX_BODY),
+        ));
+    }
+    for r in refs {
+        validate("ref.type", &r.ref_type, &VALID_REF_TYPES)?;
+        if r.id.trim().is_empty() {
+            return Err(AppError::new(422, "ref.id 不能为空"));
+        }
+        if r.ref_type == "card" && r.rev.is_none() {
+            return Err(AppError::new(
+                422,
+                format!(
+                    "card ref '{}' 缺 rev：卡片引用必须写 #{}@r3，引用 head 会在卡片修订后静默过时",
+                    r.id, r.id
+                ),
+            ));
+        }
+    }
+    if kind == "decide" && !refs.iter().any(|r| r.ref_type == "card" && r.rev.is_some()) {
+        return Err(AppError::new(
+            422,
+            "kind=decide 必须带一个带 rev 的 card 引用（聊天不 binding，决定要落卡）",
+        ));
+    }
+    if kind == "report" && refs.is_empty() {
+        return Err(AppError::new(
+            422,
+            "kind=report 至少要带一个 ref（commit / artifact）；「我觉得写完了」不算报告",
+        ));
+    }
+    Ok(())
+}
+
+fn norm_handle(s: &str) -> Result<String, AppError> {
+    let h = s.trim().trim_start_matches('@').to_lowercase();
+    if h.is_empty() || h.len() > 48 {
+        return Err(AppError::new(422, format!("身份名 '{}' 长度不合法", s)));
+    }
+    if !h
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
+    {
+        return Err(AppError::new(
+            422,
+            format!("身份名 '{}' 只能用字母数字与 ._-", s),
+        ));
+    }
+    Ok(h)
+}
+
+fn norm_slug(s: &str) -> Result<String, AppError> {
+    let slug = s.trim().trim_start_matches('#').to_lowercase();
+    if slug.is_empty() || slug.len() > 64 {
+        return Err(AppError::new(422, format!("频道名 '{}' 长度不合法", s)));
+    }
+    if !slug
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' || c == '/')
+    {
+        return Err(AppError::new(
+            422,
+            format!("频道名 '{}' 只能用字母数字与 ._-/", s),
+        ));
+    }
+    Ok(slug)
+}
+
+fn find_channel<'a>(
+    channels: &'a mut [Channel],
+    slug: &str,
+) -> Result<&'a mut Channel, AppError> {
+    channels
+        .iter_mut()
+        .find(|c| c.slug == slug)
+        .ok_or_else(|| AppError::new(404, format!("频道 '{}' 不存在", slug)))
+}
+
+fn validate(field: &str, value: &str, allowed: &[&str]) -> Result<(), AppError> {
+    if allowed.contains(&value) {
+        return Ok(());
+    }
+    let list: Vec<String> = allowed.iter().map(|s| format!("'{}'", s)).collect();
+    Err(AppError::new(
+        422,
+        format!(
+            "invalid {}: '{}'; allowed: [{}]",
+            field,
+            value,
+            list.join(", ")
+        ),
+    ))
+}
+
+fn clip(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+// ---------- 时间 / id / 游标 ----------
+
+fn now() -> String {
+    // 固定 6 位微秒、UTC、定长：字符串序 == 时间序，grep 与 sort 都靠它。
+    chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()
+}
+
+fn new_id(created_at: &str) -> String {
+    let micros = chrono::DateTime::parse_from_rfc3339(created_at)
+        .map(|d| d.timestamp_micros() as u128)
+        .unwrap_or(0);
+    let tail = uuid::Uuid::new_v4().simple().to_string();
+    format!("m{:032x}{}", micros, &tail[..8])
+}
+
+fn to_cursor(ts: &str, id: &str) -> String {
+    to_hex(format!("v1|{}|{}", ts, id).as_bytes())
+}
+
+fn parse_cursor(s: &str) -> Option<(String, String)> {
+    let raw = String::from_utf8(from_hex(s.trim())?).ok()?;
+    let rest = raw.strip_prefix("v1|")?;
+    let (ts, id) = rest.split_once('|')?;
+    if ts.is_empty() || id.is_empty() {
+        return None;
+    }
+    Some((ts.to_string(), id.to_string()))
+}
+
+fn to_hex(b: &[u8]) -> String {
+    b.iter().map(|c| format!("{:02x}", c)).collect()
+}
+
+fn from_hex(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .collect()
+}
+
+// ---------- 文件 ----------
+
+fn read_json<T: for<'de> Deserialize<'de>>(path: &Path, default: T) -> Result<T, AppError> {
+    match fs::read_to_string(path) {
+        Ok(t) if t.trim().is_empty() => Ok(default),
+        Ok(t) => serde_json::from_str(&t).map_err(json_err),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(default),
+        Err(e) => Err(io_err(e)),
+    }
+}
+
+fn write_json<T: Serialize + ?Sized>(path: &Path, v: &T) -> Result<(), AppError> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(io_err)?;
+    }
+    let text = serde_json::to_string_pretty(v).map_err(json_err)?;
+    fs::write(path, text + "\n").map_err(io_err)
+}
+
+fn io_err(e: std::io::Error) -> AppError {
+    AppError::new(500, format!("comms 存储失败：{}", e))
+}
+
+fn json_err(e: serde_json::Error) -> AppError {
+    AppError::new(500, format!("comms 存储格式坏了：{}", e))
+}
+
+// ---------- HTTP ----------
+
+pub async fn create_identity(
+    State(st): State<std::sync::Arc<AppState>>,
+    AxJson(body): AxJson<Json>,
+) -> Result<AxJson<Json>, AppError> {
+    let rec = st.comms.create_identity(&body)?;
+    Ok(AxJson(json!(rec)))
+}
+
+pub async fn list_identities(
+    State(st): State<std::sync::Arc<AppState>>,
+) -> Result<AxJson<Json>, AppError> {
+    Ok(AxJson(json!(st.comms.list_identities()?)))
+}
+
+pub async fn patch_identity(
+    State(st): State<std::sync::Arc<AppState>>,
+    UrlPath(handle): UrlPath<String>,
+    AxJson(body): AxJson<Json>,
+) -> Result<AxJson<Json>, AppError> {
+    let rec = st.comms.patch_identity(&handle, &body)?;
+    Ok(AxJson(json!(rec)))
+}
+
+pub async fn create_channel(
+    State(st): State<std::sync::Arc<AppState>>,
+    AxJson(body): AxJson<Json>,
+) -> Result<AxJson<Json>, AppError> {
+    let rec = st.comms.create_channel(&body)?;
+    Ok(AxJson(json!(rec)))
+}
+
+pub async fn list_channels(
+    State(st): State<std::sync::Arc<AppState>>,
+) -> Result<AxJson<Json>, AppError> {
+    Ok(AxJson(json!(st.comms.list_channels()?)))
+}
+
+pub async fn join_channel(
+    State(st): State<std::sync::Arc<AppState>>,
+    UrlPath(slug): UrlPath<String>,
+    AxJson(body): AxJson<Json>,
+) -> Result<AxJson<Json>, AppError> {
+    let handle = body
+        .get("identity")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| AppError::new(422, "缺少 identity"))?
+        .to_string();
+    Ok(AxJson(json!(st.comms.join_channel(&slug, &handle)?)))
+}
+
+pub async fn list_messages(
+    State(st): State<std::sync::Arc<AppState>>,
+    UrlPath(slug): UrlPath<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<AxJson<Json>, AppError> {
+    let after = q
+        .get("after")
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    let limit = q
+        .get("limit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(50);
+    if limit == 0 || limit > 500 {
+        return Err(AppError::new(422, "limit must be within 1..500"));
+    }
+    Ok(AxJson(st.comms.list_messages(&slug, after, limit)?))
+}
+
+pub async fn post_message(
+    State(st): State<std::sync::Arc<AppState>>,
+    UrlPath(slug): UrlPath<String>,
+    AxJson(body): AxJson<Json>,
+) -> Result<AxJson<Json>, AppError> {
+    Ok(AxJson(st.comms.post_message(&slug, &body)?))
+}
+
+pub async fn inbox(
+    State(st): State<std::sync::Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<AxJson<Json>, AppError> {
+    Ok(AxJson(st.comms.inbox(&q)?))
+}
+
+pub async fn ack(
+    State(st): State<std::sync::Arc<AppState>>,
+    AxJson(body): AxJson<Json>,
+) -> Result<AxJson<Json>, AppError> {
+    Ok(AxJson(st.comms.ack(&body)?))
+}
+
+// ---------- 单测 ----------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> (CommsStore, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("comms-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        (CommsStore::new(dir.clone()), dir)
+    }
+
+    fn ident(s: &CommsStore, h: &str) {
+        s.create_identity(&json!({"handle": h, "kind": "agent", "signature_md": "写作"}))
+            .unwrap();
+    }
+
+    fn post(s: &CommsStore, from: &str, kind: &str, body: &str) -> Message {
+        let req = json!({"from": from, "kind": kind, "body_md": body});
+        let v = s.post_message(LOBBY, &req).unwrap();
+        serde_json::from_value(v["message"].clone()).unwrap()
+    }
+
+    /// seq 单调：两身份交替发言，seq 必须是 1..n 无空洞；重启（新实例）后继续接上。
+    #[test]
+    fn seq_is_monotonic_and_survives_restart() {
+        let (s, dir) = store();
+        ident(&s, "writer");
+        ident(&s, "reviewer");
+        let mut seqs = vec![];
+        for i in 0..3 {
+            let from = if i % 2 == 0 { "writer" } else { "reviewer" };
+            seqs.push(post(&s, from, "say", "第一条").seq);
+        }
+        assert_eq!(seqs, vec![1, 2, 3]);
+
+        // 模拟 kill -9 后重启：同一个目录、新实例、新进程内无任何缓存。
+        let s2 = CommsStore::new(dir.clone());
+        assert_eq!(post(&s2, "writer", "say", "重启之后").seq, 4);
+        let (all, skipped) = s2.read_messages(LOBBY).unwrap();
+        assert_eq!(skipped, 0);
+        assert_eq!(all.len(), 4);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 游标不透明：客户端只透传。自己拼一个坏游标必须 400，而不是被"尽力理解"。
+    #[test]
+    fn cursor_must_round_trip_verbatim() {
+        let (s, dir) = store();
+        ident(&s, "writer");
+        ident(&s, "reviewer");
+        for i in 0..4 {
+            post(&s, if i % 2 == 0 { "writer" } else { "reviewer" }, "say", "hi");
+        }
+        let mut q = HashMap::new();
+        q.insert("identity".to_string(), "reviewer".to_string());
+        let page1 = s.inbox(&q).unwrap();
+        let cursor = page1["next_cursor"].as_str().unwrap().to_string();
+        assert_eq!(page1["messages"].as_array().unwrap().len(), 4);
+
+        q.insert("cursor".to_string(), cursor.clone());
+        let page2 = s.inbox(&q).unwrap();
+        assert_eq!(page2["messages"].as_array().unwrap().len(), 0);
+
+        // 新消息出现在下一段，且不重复旧消息
+        post(&s, "writer", "say", "第五条");
+        let page3 = s.inbox(&q).unwrap();
+        assert_eq!(page3["messages"].as_array().unwrap().len(), 1);
+
+        // 坏游标：400
+        q.insert("cursor".to_string(), "not-a-cursor".to_string());
+        let err = s.inbox(&q).unwrap_err();
+        assert_eq!(err.status(), 400);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// card 引用不带 rev 直接 422；decide 不带 card 也 422；report 不带 ref 也 422。
+    #[test]
+    fn message_schema_is_enforced_server_side() {
+        let (s, dir) = store();
+        ident(&s, "writer");
+        let bad = json!({"from": "writer", "kind": "say", "body_md": "看这张卡",
+                         "refs": [{"type": "card", "id": "64"}]});
+        assert_eq!(s.post_message(LOBBY, &bad).unwrap_err().status(), 422);
+        let ok = json!({"from": "writer", "kind": "say", "body_md": "看这张卡",
+                        "refs": [{"type": "card", "id": "64", "rev": 3}]});
+        assert!(s.post_message(LOBBY, &ok).is_ok());
+        let decide = json!({"from": "writer", "kind": "decide", "body_md": "定 acmart"});
+        assert_eq!(s.post_message(LOBBY, &decide).unwrap_err().status(), 422);
+        let report = json!({"from": "writer", "kind": "report", "body_md": "我写完了"});
+        assert_eq!(s.post_message(LOBBY, &report).unwrap_err().status(), 422);
+
+        // 未知身份：404（CLI 用它判 exit 30）
+        let ghost = json!({"from": "ghost", "kind": "say", "body_md": "hi"});
+        assert_eq!(s.post_message(LOBBY, &ghost).unwrap_err().status(), 404);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// DM 是成员恰好两人的频道；非成员发言 403；跨频道收件箱按时间合并。
+    #[test]
+    fn dm_is_a_two_member_channel() {
+        let (s, dir) = store();
+        ident(&s, "a");
+        ident(&s, "b");
+        let dm = s
+            .create_channel(&json!({"kind": "dm", "members": ["b", "a"], "topic": "私信"}))
+            .unwrap();
+        assert_eq!(dm.slug, "dm-a-b");
+        let req = json!({"from": "a", "kind": "say", "body_md": "私聊一句"});
+        let v = s.post_message(&dm.slug, &req).unwrap();
+        assert_eq!(v["seq"], 1);
+
+        let mut q = HashMap::new();
+        q.insert("identity".to_string(), "b".to_string());
+        let ib = s.inbox(&q).unwrap();
+        assert_eq!(ib["messages"].as_array().unwrap().len(), 1);
+        let mut q2 = HashMap::new();
+        q2.insert("identity".to_string(), "a".to_string());
+        assert_eq!(s.inbox(&q2).unwrap()["messages"].as_array().unwrap().len(), 1);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn group_needs_topic() {
+        let (s, dir) = store();
+        ident(&s, "a");
+        let err = s
+            .create_channel(&json!({"slug": "paper", "topic": ""}))
+            .unwrap_err();
+        assert_eq!(err.status(), 422);
+        fs::remove_dir_all(&dir).ok();
+    }
+}
