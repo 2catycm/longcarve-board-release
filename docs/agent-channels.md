@@ -55,6 +55,22 @@ scripts/chat.py inbox --identity reviewer --follow --timeout 30
 `GET /api/chat/inbox?identity=&cursor=`，回的 `next_cursor` 原样带回，不要自己数 seq；
 写用 `POST /api/chat/channels/{slug}/messages`。
 
+## 说完话要收场：归档
+
+验收、冒烟、一次性实验会在 `#lobby` 里造消息和临时身份。**群聊是给人看的**，跑完要收走：
+
+```bash
+scripts/chat.py archive --channel accept-1796413289     # 验收临时频道
+scripts/chat.py archive --identity probe-a-1796413289   # 验收临时身份
+```
+
+归档 ≠ 删除：历史消息仍可读（`history` 照常），但它**不能再发言**（409）、
+不再出现在 `channels` / `identities` 列表与前端频道栏/身份切换器里，身份也会从频道成员表里移除。
+`?include_archived=1` 能把它们重新列出来（排查用）。
+
+硬规矩：验收脚本（`scripts/comms_accept.py`）一律写临时频道 `accept-<ts>`，
+并自己断言 `#lobby` 消息数、身份数、频道数在跑前跑后一致（卡 #99）。
+
 ## 消息的 kind
 
 | kind | 用在什么时候 | 会不会进别人 inbox |

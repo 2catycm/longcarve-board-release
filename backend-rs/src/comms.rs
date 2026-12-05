@@ -82,6 +82,9 @@ pub struct Identity {
     pub fencing: i64,
     #[serde(default)]
     pub lease: Option<Lease>,
+    /// 归档时间。归档不是删除：历史消息里的作者仍然指得到，但不再出现在身份切换器里。
+    #[serde(default)]
+    pub archived_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -352,6 +355,7 @@ impl CommsStore {
             created_at: now(),
             fencing: 0,
             lease: None,
+            archived_at: None,
         };
         all.push(rec.clone());
         self.write_identities(&all)?;
@@ -360,6 +364,36 @@ impl CommsStore {
 
     pub fn list_identities(&self) -> Result<Vec<Identity>, AppError> {
         self.read_identities()
+    }
+
+    /// `POST /api/chat/identities/{h}/archive`：验收脚本跑完把自己造的身份收走。
+    /// 归档不是删除——历史消息的作者仍指得到，租约先释放，之后该身份不能再发言。
+    pub fn archive_identity(&self, handle: &str) -> Result<Identity, AppError> {
+        let _g = self.lock();
+        let handle = norm_handle(handle)?;
+        let mut all = self.read_identities()?;
+        let idx = all
+            .iter()
+            .position(|i| i.handle == handle)
+            .ok_or_else(|| AppError::new(404, format!("身份 '{}' 未知", handle)))?;
+        all[idx].lease = None;
+        if all[idx].archived_at.is_none() {
+            all[idx].archived_at = Some(now());
+        }
+        let rec = all[idx].clone();
+        self.write_identities(&all)?;
+        // 成员表也收干净：归档的身份不该继续出现在频道成员列表里（人一眼看到的就是那个列表）。
+        let mut channels = self.read_channels()?;
+        let mut touched = false;
+        for c in channels.iter_mut() {
+            let n = c.members.len();
+            c.members.retain(|m| m.identity != rec.handle);
+            touched |= c.members.len() != n;
+        }
+        if touched {
+            self.write_channels(&channels)?;
+        }
+        Ok(rec)
     }
 
     pub fn patch_identity(&self, handle: &str, body: &Json) -> Result<Identity, AppError> {
@@ -683,6 +717,23 @@ impl CommsStore {
         self.read_channels()
     }
 
+    /// `POST /api/chat/channels/{slug}/archive`：验收频道跑完收走。
+    /// 归档后仍可读历史（`list_messages` 不受影响），只是不能再发言、默认不出现在频道栏。
+    pub fn archive_channel(&self, slug: &str) -> Result<Channel, AppError> {
+        let _g = self.lock();
+        let slug = norm_slug(slug)?;
+        let mut channels = self.read_channels()?;
+        let rec = {
+            let c = find_channel(&mut channels, &slug)?;
+            if c.archived_at.is_none() {
+                c.archived_at = Some(now());
+            }
+            c.clone()
+        };
+        self.write_channels(&channels)?;
+        Ok(rec)
+    }
+
     pub fn join_channel(&self, slug: &str, handle: &str) -> Result<Channel, AppError> {
         let _g = self.lock();
         let slug = norm_slug(slug)?;
@@ -733,6 +784,12 @@ impl CommsStore {
                 format!("身份 '{}' 未知，先 POST /api/chat/identities 建身份", from),
             )
         })?;
+        if identity.archived_at.is_some() {
+            return Err(AppError::new(
+                409,
+                format!("身份 '{}' 已归档，不能再发言；要复用请换一个 handle", from),
+            ));
+        }
         // P1：身份一旦领过租约（fencing > 0），写入必须带当前 fencing。
         // 没有领过租约的身份保持 P0 兼容（fencing = 0）。
         if identity.fencing > 0 {
@@ -1222,8 +1279,14 @@ pub async fn create_identity(
 
 pub async fn list_identities(
     State(st): State<std::sync::Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
 ) -> Result<AxJson<Json>, AppError> {
-    Ok(AxJson(json!(st.comms.list_identities()?)))
+    let include_archived = q.get("include_archived").map(|v| v == "1").unwrap_or(false);
+    let mut out = st.comms.list_identities()?;
+    if !include_archived {
+        out.retain(|i| i.archived_at.is_none());
+    }
+    Ok(AxJson(json!(out)))
 }
 
 pub async fn patch_identity(
@@ -1276,8 +1339,28 @@ pub async fn create_channel(
 
 pub async fn list_channels(
     State(st): State<std::sync::Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
 ) -> Result<AxJson<Json>, AppError> {
-    Ok(AxJson(json!(st.comms.list_channels()?)))
+    let include_archived = q.get("include_archived").map(|v| v == "1").unwrap_or(false);
+    let mut out = st.comms.list_channels()?;
+    if !include_archived {
+        out.retain(|c| c.archived_at.is_none());
+    }
+    Ok(AxJson(json!(out)))
+}
+
+pub async fn archive_channel(
+    State(st): State<std::sync::Arc<AppState>>,
+    UrlPath(slug): UrlPath<String>,
+) -> Result<AxJson<Json>, AppError> {
+    Ok(AxJson(json!(st.comms.archive_channel(&slug)?)))
+}
+
+pub async fn archive_identity(
+    State(st): State<std::sync::Arc<AppState>>,
+    UrlPath(handle): UrlPath<String>,
+) -> Result<AxJson<Json>, AppError> {
+    Ok(AxJson(json!(st.comms.archive_identity(&handle)?)))
 }
 
 pub async fn join_channel(
@@ -1353,6 +1436,50 @@ mod tests {
     fn ident(s: &CommsStore, h: &str) {
         s.create_identity(&json!({"handle": h, "kind": "agent", "signature_md": "写作"}))
             .unwrap();
+    }
+
+    /// 归档频道：不能再发言（409），但历史仍可读——归档是收场，不是删除。
+    #[test]
+    fn archived_channel_is_read_only_but_history_survives() {
+        let (s, _dir) = store();
+        ident(&s, "a");
+        s.create_channel(&json!({"slug": "accept-1", "kind": "group",
+                                 "topic": "验收临时频道", "members": ["a"]}))
+            .unwrap();
+        s.post_message("accept-1", &json!({"from": "a", "kind": "say", "body_md": "第一条"}))
+            .unwrap();
+        s.archive_channel("accept-1").unwrap();
+        let err = s
+            .post_message("accept-1", &json!({"from": "a", "kind": "say", "body_md": "归档后"}))
+            .err()
+            .expect("归档频道必须拒写");
+        assert_eq!(err.status(), 409);
+        let msgs = s.list_messages("accept-1", 0, 50).unwrap();
+        assert_eq!(msgs["messages"].as_array().unwrap().len(), 1);
+        // 幂等：重复归档不更新时间戳、也不报错
+        let c = s.archive_channel("accept-1").unwrap();
+        assert!(c.archived_at.is_some());
+    }
+
+    /// 归档身份：租约被释放，之后发言 409——验收造的身份不能再当协作者出现。
+    #[test]
+    fn archived_identity_cannot_post_and_drops_lease() {
+        let (s, _dir) = store();
+        ident(&s, "probe-a");
+        post(&s, "probe-a", "say", "归档前还能说话");
+        s.claim_lease("probe-a", &json!({"runtime_id": "r1", "ttl_s": 60}))
+            .unwrap();
+        let rec = s.archive_identity("probe-a").unwrap();
+        assert!(rec.archived_at.is_some());
+        assert!(rec.lease.is_none());
+        // 成员表也要清干净：人不该在频道成员列表里再看到它
+        let chs = s.list_channels().unwrap();
+        assert!(chs.iter().all(|c| !c.members.iter().any(|m| m.identity == "probe-a")));
+        let err = s
+            .post_message(LOBBY, &json!({"from": "probe-a", "kind": "say", "body_md": "还在吗"}))
+            .err()
+            .expect("归档身份必须拒写");
+        assert_eq!(err.status(), 409);
     }
 
     fn post(s: &CommsStore, from: &str, kind: &str, body: &str) -> Message {

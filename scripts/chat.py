@@ -350,6 +350,24 @@ def cmd_channels(a) -> int:
     return EXIT_OK
 
 
+def cmd_archive(a) -> int:
+    """收场：把验收临时频道 / 临时身份归档（历史仍可读，不能再发言）。"""
+    if a.channel and a.identity:
+        print("一次只能归档一个东西：--channel 或 --identity", file=sys.stderr)
+        return 2
+    if a.channel:
+        st, body = call("POST", f"/api/chat/channels/{a.channel}/archive")
+    elif a.identity:
+        st, body = call("POST", f"/api/chat/identities/{a.identity}/archive")
+    else:
+        print("给 --channel 或 --identity", file=sys.stderr)
+        return 2
+    if st != 200:
+        return fail(st, body)
+    print(f"archived_at={body['archived_at']}\t{body.get('slug') or body.get('handle')}")
+    return EXIT_OK
+
+
 def cmd_history(a) -> int:
     """读频道历史（给「接活前把上下文捞回来」用）。"""
     q = f"?after={a.after}&limit={a.limit}"
@@ -512,6 +530,14 @@ def main() -> int:
                         description="接手一个身份前先读这个，别猜它知道什么、读到哪了。")
     bf.add_argument("handle", help="身份 handle")
     bf.set_defaults(fn=cmd_brief)
+
+    ar = sub.add_parser("archive", help="收场：归档一个频道或一个身份",
+                        description="验收/冒烟造出来的临时频道与临时身份跑完用这个收走。归档 ≠ 删除："
+                                    "历史消息仍可读，但不能再发言，也不再出现在 channels/identities 列表与前端。",
+                        epilog="例：chat.py archive --channel accept-1796413289    /    chat.py archive --identity probe-a-1796413289")
+    ar.add_argument("--channel", help="要归档的频道 slug")
+    ar.add_argument("--identity", help="要归档的身份 handle")
+    ar.set_defaults(fn=cmd_archive)
 
     sub.add_parser("channels", help="列出频道（slug/kind/topic/成员数）").set_defaults(fn=cmd_channels)
     sub.add_parser("identities", help="列出身份（handle/kind/签名/租约）").set_defaults(fn=cmd_identities)

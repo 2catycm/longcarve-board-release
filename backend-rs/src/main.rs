@@ -256,6 +256,15 @@ async fn main() {
             get(comms::list_channels).post(comms::create_channel),
         )
         .route("/api/chat/channels/{slug}/join", post(comms::join_channel))
+        // 归档：验收造的临时频道/身份跑完收走，归档 ≠ 删除（历史仍可读）。
+        .route(
+            "/api/chat/channels/{slug}/archive",
+            post(comms::archive_channel),
+        )
+        .route(
+            "/api/chat/identities/{handle}/archive",
+            post(comms::archive_identity),
+        )
         .route(
             "/api/chat/channels/{slug}/messages",
             get(comms::list_messages).post(comms::post_message),
