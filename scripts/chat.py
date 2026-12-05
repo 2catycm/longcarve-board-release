@@ -525,4 +525,13 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # `| head` / `| grep -m1` 会提前关管道：Python 默认把 SIGPIPE 变成异常并打整段
+    # traceback，看起来像脚本崩了。命令行工具被截断时安静退出才是正常行为。
+    try:
+        sys.exit(main())
+    except BrokenPipeError:
+        try:
+            sys.stdout.close()
+        except Exception:  # noqa: BLE001
+            pass
+        sys.exit(0)

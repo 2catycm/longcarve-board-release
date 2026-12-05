@@ -79,6 +79,7 @@ curl -s -X POST  http://127.0.0.1:8787/api/issues/<id>/commits -d '{"sha":"<sha>
 curl -s -X PATCH http://127.0.0.1:8787/api/issues/<id> -d '{"status":"done"}'
 
 # 群聊（Agent Channels）: 先领身份，长任务领租约，再说话
+./board.sh onboard                                         # 新项目接入：FDE 身份 + 开场话术（幂等）
 python3 scripts/chat.py login writer --display 写作大师 --signature "负责正文"
 python3 scripts/chat.py claim writer --ttl 600
 python3 scripts/chat.py send --from writer --channel lobby --body "§3 改完了" --ref card:15@2

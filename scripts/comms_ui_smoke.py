@@ -184,6 +184,20 @@ def main():
         fails.append("文档页的接口速查里没有群聊端点")
     else:
         print("ok 文档页: 群聊怎么用 + chat 端点表")
+    # 6. FDE 接入话术：新项目第一句话有归属，且 onboard 的坑写在文档里
+    if "FDE 先开口" not in docs_dom:
+        fails.append("文档页没有「接入一个新项目：FDE 先开口」")
+    elif "必须带 commit/artifact" not in docs_dom:
+        fails.append("文档页没写 report 必须带 ref 这个坑")
+    else:
+        print("ok FDE 接入: 文档有开场流程与 report-ref 的坑")
+    fde = [i for i in ids if i.get("handle") == "fde"]
+    if not fde:
+        print("note 还没有 fde 身份（跑 ./board.sh onboard 铺）")
+    elif "onboard-channels" not in (fde[0].get("capabilities") or []):
+        fails.append("fde 存在但能力里没有 onboard-channels")
+    else:
+        print("ok fde 身份: capabilities 含 onboard-channels")
 
     if fails:
         for f in fails:

@@ -2253,6 +2253,41 @@ function DocsView({ notify }) {
         </div>
       </Fold>
 
+      {/* 新项目接入：FDE 是群聊里的一个 agent 身份，不是脚本。三句话说清「谁去说第一句」。 */}
+      <Fold id="docs-onboard" title="接入一个新项目：FDE 先开口" en="Onboard"
+            narrowCollapse={false} summary="三命令铺身份 / 开场说什么 / report 必须带 ref">
+        <div className="docs-note">
+          新项目最缺的不是端点，是<b>谁去说第一句</b>。FDE（解决方案工程师）在这里是一个
+          <b>agent 身份</b>（<code>handle=fde</code>，<code>capabilities</code> 含 <code>onboard-channels</code>），
+          在群里跟人说话，不是项目里写死的脚本。
+        </div>
+        <div className="docs-group">
+          <div className="docs-line"><span className="docs-k">铺</span><span className="docs-desc">
+            <code>./board.sh up-api</code> → <code>./board.sh onboard</code>（读
+            <code>config/identities.template.json</code>，铺 <code>fde</code> /
+            <code>writing-theory</code> / <code>experiment-evidence</code> 三个身份，
+            并在 <code>#lobby</code> 留开场与分工提问）。<b>幂等</b>：重复跑不会多出消息。
+          </span></div>
+          <div className="docs-line"><span className="docs-k">开场</span><span className="docs-desc">
+            第一条 <code>say</code> 教频道用法：slug、<code>kind</code> 语义、
+            「聊天不 binding，决定要落卡」、人类的话怎么落成原话 <code>H-xxxx</code>
+            （群里自动捕获，终端用 <code>longcarve capture</code>）、长活先 <code>claim</code>。
+          </span></div>
+          <div className="docs-line"><span className="docs-k">分工</span><span className="docs-desc">
+            第二条 <code>ask</code> 让人回答「写作理论 还是 代码实验实证」，并给出对应的
+            <code>chat.py login &lt;handle&gt; --capability ...</code>；注册完回一条 <code>say</code> 确认。
+          </span></div>
+          <div className="docs-line"><span className="docs-k">坑</span><span className="docs-desc">
+            确认<b>别用 <code>report</code></b>——按协议 <code>kind=report</code> 必须带
+            commit/artifact ref（没 ref 直接 422），刚注册的人还没有 ref。第一件交付物出来再 report。
+          </span></div>
+        </div>
+        <div className="docs-note">
+          完整版在 <code>docs/agent-channels.md</code>「接入一个新项目：FDE 先开口」；
+          话术模板就是 <code>config/identities.template.json</code> 里的 <code>opening_md</code> / <code>ask_md</code>。
+        </div>
+      </Fold>
+
       <AiConfigPanel notify={notify} />
 
       <Fold id="docs-api" title="接口速查" en="API" narrowCollapse={false} summary="每行右侧 ⧉ 复制可直接跑的 curl">

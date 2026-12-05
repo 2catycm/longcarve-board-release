@@ -271,6 +271,12 @@ case "${1:-status}" in
     # 首次接入一个论文项目时用: 把 BOARD.md 模板与示例卡铺到卡片目录(已存在的不覆盖)。
     # 卡片目录默认就是本仓的 revision_plan/cards;要用别处就先 export REVISION_CARDS_DIR。
     init)     init_cards ;;
+    # 接入话术: 铺 fde/写作理论/实验实证三个身份，并在 #lobby 留开场与分工提问（幂等）。
+    # 先 up-api 再跑；重复跑不会多出消息，只会把身份对齐到 config/identities.template.json。
+    onboard)
+        shift
+        python3 "$BOARD_DIR/scripts/onboard.py" "$@"
+        ;;
     up)       backend_up; frontend_up ;;
     up-api)   backend_up ;;
     down)     down_one backend "$RS_BIN"; down_one frontend "$FRONTEND_DIR/node_modules/.bin/vite" ;;
@@ -312,5 +318,5 @@ case "${1:-status}" in
             && echo "frontend: UP at http://127.0.0.1:$WEB_PORT" || echo "frontend: DOWN"
         echo "LAN access: http://$(lan_ip):$WEB_PORT (board) / http://$(lan_ip):$API_PORT/api/stats (API)"
         ;;
-    *) echo "usage: $0 init|up|up-api|restart-api|down|status|build-rs|doctor" >&2; exit 2 ;;
+    *) echo "usage: $0 init|onboard|up|up-api|restart-api|down|status|build-rs|doctor" >&2; exit 2 ;;
 esac
