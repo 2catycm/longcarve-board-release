@@ -27,6 +27,7 @@ mod revisions;
 mod search;
 mod store;
 mod timelines;
+mod utterances;
 mod yamlutil;
 
 use std::path::PathBuf;
@@ -261,6 +262,12 @@ async fn main() {
         )
         .route("/api/chat/inbox", get(comms::inbox))
         .route("/api/chat/inbox/ack", post(comms::ack))
+        // Utterance P0.5：人类原话入口即捕。见 src/utterances.rs 与 design/agent-channels.md §3.1。
+        .route(
+            "/api/utterances",
+            get(utterances::list_utterances).post(utterances::create_utterance),
+        )
+        .route("/api/utterances/{id}", get(utterances::get_utterance))
         .route("/api/next", get(handlers::next_issues))
         // 检索: BM25 + 向量混合。改检索逻辑看 src/search.rs。
         .route("/api/search", get(handlers::search_cards))

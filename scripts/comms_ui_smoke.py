@@ -5,7 +5,8 @@
   1. 左栏存在（.comms-rail），且至少列出 lobby 与一个频道按钮；
   2. 消息流里至少有一条消息（.comms-msg），且每条都有身份名与 kind；
   3. 底部有发言框（.comms-compose textarea + 发送按钮）；
-  4. 若存在人类身份，身份切换器里能选中它（说明人真的能开口）。
+  4. 若存在人类身份，身份切换器里能选中它（说明人真的能开口）；
+  5. 人类消息带 utterance 芯片，且「原话」页能把 H-xxxx 读成逐字正文（P0.5）。
 
 用法：
   python3 scripts/comms_ui_smoke.py [--base http://127.0.0.1:5210] [--api http://127.0.0.1:8810]
@@ -143,7 +144,39 @@ def main():
     elif with_caps:
         print(f"ok 能力芯片: {sorted(set(chips))[:6]}")
 
-    # 5. 文档页：群聊说明与端点表必须在，否则「会用 curl 的人才会用」
+    # 5. 原话芯片与原话页（P0.5）：人类说的话必须点得回逐字记录
+    utt_ids = re.findall(r'class="comms-utt mono" href="#/utterances/(H-\d+)"', dom)
+    try:
+        utts = api_json(args.api, "/api/utterances?limit=10")
+        utt_total = utts.get("total", 0)
+    except Exception as e:  # noqa: BLE001
+        fails.append(f"读不到 /api/utterances：{e}")
+        utt_total = 0
+    # 只有「消息本身挂了原话」时才该有芯片：终端 capture 的原话不在消息流里，
+    # 拿总量去要求芯片会把两件事混成一件（tests/README 里也这么解释）。
+    try:
+        lobby = api_json(args.api, "/api/chat/channels/lobby/messages?limit=20").get("messages", [])
+    except Exception:  # noqa: BLE001
+        lobby = []
+    msg_with_utt = [m["utterance"] for m in lobby if m.get("utterance")]
+    if msg_with_utt and not utt_ids:
+        fails.append(f"lobby 有 {len(msg_with_utt)} 条消息挂了原话，但消息流里一个芯片都没渲染")
+    elif utt_ids:
+        print(f"ok 原话芯片: {sorted(set(utt_ids))[:4]}")
+    if utt_total:
+        first_id = utts["items"][0]["id"]
+        utt_dom = dump_dom(chrome, args.base.rstrip("/") + f"/#/utterances/{first_id}")
+        if 'class="utt-body"' not in utt_dom:
+            fails.append(f"{first_id} 的原话页没有渲染逐字正文（.utt-body）")
+        else:
+            print(f"ok 原话页: {first_id} 有逐字正文 + 派生卡区")
+        list_dom = dump_dom(chrome, args.base.rstrip("/") + "/#/utterances")
+        if 'class="utt-list"' not in list_dom:
+            fails.append("原话列表页没有渲染 .utt-list")
+        else:
+            print("ok 原话列表页")
+
+    # 6. 文档页：群聊说明与端点表必须在，否则「会用 curl 的人才会用」
     docs_dom = dump_dom(chrome, args.base.rstrip("/") + "/#/docs")
     if "群聊怎么用" not in docs_dom:
         fails.append("文档页没有「群聊怎么用」一节")

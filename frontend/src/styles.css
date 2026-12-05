@@ -1816,3 +1816,52 @@ button.fold-all { font-family: var(--serif); font-size: 12px; padding: 4px 10px;
 .comms-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 .comms-actions button { font-family: var(--serif); font-size: 13px; padding: 5px 12px; border: 1px solid var(--line); border-radius: 4px; background: var(--paper); cursor: pointer; }
 .comms-actions button:last-child { background: var(--ink); color: var(--paper); }
+
+/* ---- 原话（Utterance, P0.5） ---- */
+/* 原话页刻意不用卡片样式：卡片是"已经解释过的任务"，原话是"没被解释过的输入"。 */
+.comms-utt {
+  font-size: 11px;
+  color: #7a5cff;
+  border: 1px solid #d9cfff;
+  background: #f6f2ff;
+  border-radius: 4px;
+  padding: 0 4px;
+  text-decoration: none;
+}
+.comms-utt:hover { background: #ece3ff; }
+.utt-page { padding: 18px 22px; max-width: 900px; }
+.utt-bar { display: flex; gap: 10px; align-items: baseline; margin-bottom: 12px; }
+.utt-bar .muted { font-size: 12px; }
+.utt-meta { font-size: 13px; margin-bottom: 8px; }
+.utt-retracted { color: #c0392b; margin-left: 8px; }
+.utt-body {
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: #fbfaf7;
+  border: 1px solid #e6e1d6;
+  border-left: 3px solid #7a5cff;
+  padding: 12px 14px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  line-height: 1.6;
+  margin: 0 0 18px;
+}
+.utt-list { list-style: none; padding: 0; margin: 0; }
+.utt-list li {
+  display: grid;
+  grid-template-columns: 64px 120px 92px 52px 1fr;
+  gap: 10px;
+  padding: 6px 4px;
+  border-bottom: 1px solid #f0eee8;
+  font-size: 13px;
+  align-items: baseline;
+}
+.utt-list a { color: #7a5cff; text-decoration: none; }
+.utt-list a:hover { text-decoration: underline; }
+.utt-who, .utt-when, .utt-ncards { color: #8b867c; font-size: 12px; }
+.utt-first { color: #3d3a33; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.utt-derived { list-style: none; padding: 0; }
+.utt-derived li { padding: 4px 0; font-size: 13px; }
+.utt-derived a { color: #7a5cff; text-decoration: none; margin-right: 6px; }
+.utt-status { color: #8b867c; font-size: 11px; margin-right: 6px; }
+.utt-err { color: #c0392b; font-size: 13px; }

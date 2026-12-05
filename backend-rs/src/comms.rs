@@ -141,6 +141,9 @@ pub struct Message {
     pub prompt_sha: Option<String>,
     #[serde(default)]
     pub fencing: Option<i64>,
+    /// 人类发言自动捕获的原话 id（H-xxxx）。agent 的消息为 None。
+    #[serde(default)]
+    pub utterance: Option<String>,
     pub created_at: String,
 }
 
@@ -167,11 +170,14 @@ pub struct CommsStore {
     root: PathBuf,
     /// 单写者闸门：seq 分配、成员变更、ack 都在这把锁里读-改-写。
     gate: Mutex<()>,
+    /// 原话存储（同一个 comms 目录下的 utterances.jsonl）。见 src/utterances.rs。
+    utterances: crate::utterances::UtteranceStore,
 }
 
 impl CommsStore {
     pub fn new(root: PathBuf) -> Self {
         Self {
+            utterances: crate::utterances::UtteranceStore::new(root.clone()),
             root,
             gate: Mutex::new(()),
         }
@@ -179,6 +185,10 @@ impl CommsStore {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    pub fn utterances(&self) -> &crate::utterances::UtteranceStore {
+        &self.utterances
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -794,6 +804,15 @@ impl CommsStore {
             }
         };
 
+        // 人类的话入口即捕：消息正文随后会 trim 尾部空白，原话不能——
+        // 那 1 个字节的差别足以让 sha256 对不上（#75）。捕获失败就不发这条消息：
+        // 「未捕获视为未收到」是硬规则，不能因为捕获出错而悄悄放过一句话。
+        let utterance = if identity.kind == "human" {
+            Some(self.utterances.capture_str(&from, &slug, &req.body_md)?.id)
+        } else {
+            None
+        };
+
         let (existing, _skipped) = self.read_messages(&slug)?;
         let seq = existing.iter().map(|m| m.seq).max().unwrap_or(0) + 1;
         let created_at = now();
@@ -809,6 +828,7 @@ impl CommsStore {
             supersedes: req.supersedes,
             prompt_sha: req.prompt_sha,
             fencing: req.fencing,
+            utterance,
             created_at,
         };
         self.append_message(&msg)?;

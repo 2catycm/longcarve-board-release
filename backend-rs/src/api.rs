@@ -110,9 +110,12 @@ pub fn card_to_api(card: &Card, snap: &Snapshot, cards_dir: &std::path::Path) ->
         Some(Yaml::Sequence(s)) => Json::Array(s.iter().map(yaml_to_json).collect()),
         _ => Json::Array(vec![]),
     };
+    // 原话回链：`derived_from: H-0001`（也接受列表）。UI 用它回答「这句话从哪来」。
+    let derived_from: Vec<String> = crate::utterances::derived_from(card);
 
     json!({
         "id": card.id,
+        "derived_from": derived_from,
         "title": mval(m, "title", json!("")),
         "status": mval(m, "status", json!("todo")),
         "priority": mval(m, "priority", json!("P1")),

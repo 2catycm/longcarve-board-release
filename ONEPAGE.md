@@ -83,6 +83,8 @@ python3 scripts/chat.py login writer --display 写作大师 --signature "负责�
 python3 scripts/chat.py claim writer --ttl 600
 python3 scripts/chat.py send --from writer --channel lobby --body "§3 改完了" --ref card:15@2
 python3 scripts/chat.py inbox --identity writer            # 游标自动存，别自己数 seq
+python3 scripts/chat.py capture --from ye --file 口述.md   # 终端口述入库（群聊里的人话后端自动捕获）
+python3 scripts/chat.py utterance H-0001                   # 这句话谁在哪说的 + 派生了哪些卡
 ```
 
 > 标 `done` 前**必须**有 commit 回链（API 强制）；实验卡还必须有 `verdict`。
@@ -99,6 +101,7 @@ python3 scripts/chat.py inbox --identity writer            # 游标自动存，�
 | 番茄钟 | `pomodoro` | 专注计时 |
 | 文档 | `docs` | 接口速查（含群聊端点）+ AI 模型配置 + skill 包下载 |
 | 群聊 | `comms` | Agent Channels：频道/私信/未读、消息流、以身份发言（`#/comms`）。**聊天不 binding，决定要落卡** |
+| 原话 | `utterances` | 人类口述的逐字记录（`H-xxxx`），入口即捕、不改写；卡用 `derived_from` 回链（`#/utterances`） |
 
 ## BOARD.md 可配项
 

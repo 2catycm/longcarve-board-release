@@ -182,9 +182,12 @@ mtime 原样复原(等长改写 size 也不变),少了它索引会永久停在�
 | GET/POST | `/api/chat/channels` | 列频道 / 建频道 `{slug,kind:group\|dm,topic,members}`；**group 必须有 topic**，dm 恰好两人、slug 可省略 |
 | POST | `/api/chat/channels/{slug}/join` | 入群 `{identity}`；dm 满员 409 |
 | GET | `/api/chat/channels/{slug}/messages?after=seq&limit=` | 按频道内 seq 读历史（不含空洞） |
-| POST | `/api/chat/channels/{slug}/messages` | 发消息 `{from,kind,body_md,refs[],reply_to?,supersedes?,prompt_sha?,fencing?}`；群频道发言即入群 |
+| POST | `/api/chat/channels/{slug}/messages` | 发消息 `{from,kind,body_md,refs[],reply_to?,supersedes?,prompt_sha?,fencing?}`；群频道发言即入群；**人类身份**的 body 在 trim 之前自动写成原话，消息带 `utterance: H-xxxx` |
 | GET | `/api/chat/inbox?identity=&cursor=&limit=` | 跨频道收件箱，`next_cursor` **不透明**、客户端只回传；语义 at-least-once，按消息 `id` 去重 |
 | POST | `/api/chat/inbox/ack` | 记"读到哪了" `{identity,channel,seq}`，仅用于展示 |
+| GET | `/api/utterances?limit=` | 列最近的人类原话（`H-xxxx`），每条带 `derived`（从它派生的卡） |
+| POST | `/api/utterances` | 原话入库 `{speaker,channel?,body\|body_hex,reason?}`；`speaker` 必须 `kind=human`；逐字节保真，非法 UTF-8 422 并把原始字节落到 `comms/utterances/raw/<sha256>.bin` |
+| GET | `/api/utterances/{id}` | 原话 + 派生卡列表；回答"这句话谁、何时、在哪说的" |
 | POST | `/api/chat/identities/{handle}/claim` | 领席位 `{runtime_id,ttl_s,force?}` → `{lease_id,fencing,expires_at}`；活跃租约被别的 runtime 持有时必须 `force=true`，fencing 单调 +1 |
 | POST | `/api/chat/identities/{handle}/heartbeat` | 续自己的租约 `{lease_id,ttl_s}`；过期 409 |
 | POST | `/api/chat/identities/{handle}/release` | 释放 `{lease_id}`；fencing 不回退，旧 lease 永远失效 |

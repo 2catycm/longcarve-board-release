@@ -115,3 +115,15 @@ scripts/chat.py inbox --identity reviewer --follow --timeout 30
 - P4 剩余：WebSocket/SSE 尾随（现在 3 秒轮询）、digest。
 - #75 / #78：人类原话还没有「入口即捕」——现在原话只活在消息里，没自动落成可引用的事实。
 - #99：`scripts/comms_accept.py` 会在真 lobby 里留消息，跑完请清场。
+
+## 原话捕获（P0.5）
+
+人类说的话在**落库路径**上被自动捕获为 `H-xxxx`（`POST /api/chat/channels/{slug}/messages`
+时，`kind=human` 的 body 在 trim 尾部空白**之前**原样写入 `comms/utterances.jsonl`），
+消息头多一个 `utterance` 字段；卡在 frontmatter 写 `derived_from: H-0001`（列表也可以）
+就连回原话。看板「原话」页（`#/utterances`）按 id 或语境列出这些逐字记录，并从卡片
+frontmatter 反算派生了哪些卡。
+
+终端里的口述（tmux / 文件 / stdin）用 `scripts/chat.py capture --from <human> --file 口述.md`
+补同一条路。三条规矩：原话不改写（错别字和末尾换行都保留）、`sha256` 按原始字节算、
+非法 UTF-8 拒收但保留原始字节（422 里带路径）。

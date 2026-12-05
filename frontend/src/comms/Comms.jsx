@@ -373,6 +373,11 @@ export default function Comms({ notify }) {
                   <span className="comms-kind">{KIND_LABEL[m.kind] || m.kind}</span>
                   <span className="comms-time">{fmtTime(m.created_at)}</span>
                   <span className="comms-seq">#{m.seq}</span>
+                  {/* 这句话的逐字原话记录（P0.5）。人类消息入口即捕，agent 的没有。 */}
+                  {m.utterance && (
+                    <a className="comms-utt mono" href={`#/utterances/${m.utterance}`}
+                       title="这句话的逐字原话（不可改写）">{m.utterance}</a>
+                  )}
                 </div>
                 <div className="comms-body" dangerouslySetInnerHTML={{ __html: renderMd(m.body_md || '') }} />
                 <RefChips refs={m.refs} />

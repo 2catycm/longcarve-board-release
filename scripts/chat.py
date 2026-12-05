@@ -280,6 +280,66 @@ def cmd_dm(a) -> int:
         from_=a.from_, channel=slug, kind=a.kind, body=a.body, ref=a.ref))
 
 
+def cmd_capture(a) -> int:
+    """人类口述入库（逐字节保真）。给 tmux / 终端里的口述用；群聊发消息由后端自动捕获。"""
+    if a.file:
+        raw = Path(a.file).read_bytes()
+    elif a.body is not None:
+        raw = a.body.encode("utf-8")
+    else:
+        if sys.stdin.isatty():
+            print("从 stdin 读原话（Ctrl-D 结束）；也可以 --body 或 --file", file=sys.stderr)
+        raw = sys.stdin.buffer.read()
+    if not raw:
+        print("原话是空的：空输入不是一句话", file=sys.stderr)
+        return EXIT_USAGE
+    payload = {"speaker": a.from_, "channel": a.channel, "body_hex": raw.hex()}
+    st, body = call("POST", "/api/utterances", payload)
+    if st != 200:
+        return fail(st, body)
+    u = body["utterance"]
+    print(json.dumps({"id": u["id"], "sha256": u["sha256"], "bytes": u["bytes"],
+                      "channel": u["channel"]}, ensure_ascii=False))
+    print(f"# 回链：在卡 frontmatter 写 `derived_from: {u['id']}`（列表也可以）", file=sys.stderr)
+    return EXIT_OK
+
+
+def cmd_utterance(a) -> int:
+    """读一条原话 + 派生它的卡（双向可追）。"""
+    st, body = call("GET", f"/api/utterances/{a.id}")
+    if st != 200:
+        return fail(st, body)
+    u = body["utterance"]
+    if a.json:
+        print(json.dumps(body, ensure_ascii=False))
+        return EXIT_OK
+    print(f"{u['id']}  {u['speaker']} @ #{u['channel']}  {u['captured_at']}  "
+          f"{u['bytes']}B  sha256:{u['sha256'][:12]}")
+    if u.get("retracted_at"):
+        print(f"（已撤回 {u['retracted_at']}）")
+    print("--- 原话（逐字，未改写）---")
+    print(u["body"], end="" if u["body"].endswith("\n") else "\n")
+    cards = body.get("derived", [])
+    print("--- 派生卡 ---")
+    if not cards:
+        print("（还没有卡从这句话派生）")
+    for c in cards:
+        print(f"#{c['card']}\t{c['status']}\t{c['title']}")
+    return EXIT_OK
+
+
+def cmd_utterances(a) -> int:
+    st, body = call("GET", f"/api/utterances?limit={a.limit}")
+    if st != 200:
+        return fail(st, body)
+    for u in body["items"]:
+        first = u["body"].splitlines()[0] if u["body"].splitlines() else ""
+        print(f"{u['id']}\t{u['speaker']}\t#{u['channel']}\t{u['captured_at'][:16]}\t"
+              f"{len(u.get('derived', []))}卡\t{first[:60]}")
+    print(f"# total={body['total']}", file=sys.stderr)
+    return EXIT_OK
+
+
 def cmd_channels(a) -> int:
     st, body = call("GET", "/api/chat/channels")
     if st != 200:
@@ -398,6 +458,27 @@ def main() -> int:
     ib.add_argument("--follow", action="store_true", help="没有新消息时阻塞等待，而不是立刻返回")
     ib.add_argument("--timeout", type=int, default=30, help="--follow 时最多等多少秒（默认 30）")
     ib.set_defaults(fn=cmd_inbox)
+
+    cap = sub.add_parser("capture", help="把人类口述逐字入库（utterance）",
+                        description="入口即捕：原话不改写、不裁空白，落成 H-xxxx。群聊里人类发的消息后端已自动捕获，"
+                                    "这个命令给终端/文件/stdin 的口述补同一条路。非法 UTF-8 会被拒绝并保留原始字节。",
+                        epilog="例：chat.py capture --from ye --file /tmp/口述.md\n"
+                               "    echo '这段话要落卡' | chat.py capture --from ye --channel manual")
+    cap.add_argument("--from", dest="from_", required=True, help="说话的人类身份 handle（必须 kind=human）")
+    cap.add_argument("--channel", default="manual", help="记成哪个语境的来源（默认 manual）")
+    cap.add_argument("--body", help="原话文本；省略则从 --file 或 stdin 读")
+    cap.add_argument("--file", help="从文件逐字节读（口述稿用它，避免 shell 转义吃掉字节）")
+    cap.set_defaults(fn=cmd_capture)
+
+    ut = sub.add_parser("utterance", help="读一条原话 + 派生卡",
+                        description="回答「这句话谁、何时、在哪说的」，并列出从它派生的卡。")
+    ut.add_argument("id", help="原话 id（H-0001）")
+    ut.add_argument("--json", action="store_true", help="输出原始 JSON")
+    ut.set_defaults(fn=cmd_utterance)
+
+    uts = sub.add_parser("utterances", help="列最近的原话", description="最近的原话列表（新的在前）。")
+    uts.add_argument("--limit", type=int, default=20, help="最多几条（1..500，默认 20）")
+    uts.set_defaults(fn=cmd_utterances)
 
     hi = sub.add_parser("history", help="读某个频道的历史消息",
                         description="按 seq 往后读频道历史，用来在接活前把上下文捞回来（不写游标、不影响 inbox）。",

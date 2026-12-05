@@ -19,6 +19,7 @@ import { AuthMenu } from './auth.jsx'
 import SearchView from './search/SearchView.jsx'
 import PluginStore from './plugins/PluginStore.jsx'
 import Comms from './comms/Comms.jsx'
+import Utterances from './Utterances.jsx'
 // skill 包原文(?raw = 打包时把文件内容内联进来)。「文档」页给人看、给 agent 下载,
 // 内容始终跟仓库里那两份真实文件一致,不另抄一份免得两边漂移。
 import SKILL_MD from '../../docs/card-skill/SKILL.md?raw'
@@ -36,6 +37,7 @@ const STATUS_COLUMNS = [
 const NAV_VIEWS = [
   ['board', '看板', 'Board'],
   ['comms', '群聊', 'Comms'],
+  ['utterances', '原话', 'Utterances'],
   ['knowledge', '共识文档', 'Consensus'],
   ['decisions', '决策', 'Decisions'],
   ['search', '检索', 'Search'],
@@ -1311,6 +1313,16 @@ function Drawer({ issueId, byId, refresh, onClose, onOpen, onShowRaw, onCopyRaw,
               父任务: <a href="#" onClick={(e) => { e.preventDefault(); onOpen(issue.parent) }}>#{issue.parent} {byId[issue.parent]?.title}</a>
             </div>
           )}
+          {issue.derived_from?.length > 0 && (
+            <div className="muted">
+              原话: {issue.derived_from.map((h) => (
+                <a key={h} className="mono" href={`#/utterances/${h}`}
+                   onClick={(e) => { e.preventDefault(); history.replaceState(null, '', `#/utterances/${h}`); setView('utterances') }}>
+                  {h}
+                </a>
+              ))}
+            </div>
+          )}
 
           <h3>描述(markdown 正文)</h3>
           {bodyDraft === null ? (
@@ -2407,6 +2419,7 @@ export default function App() {
     if (location.hash.startsWith('#/search')) return 'search'
     if (location.hash.startsWith('#/plugins')) return 'plugins'
     if (location.hash.startsWith('#/comms')) return 'comms'
+    if (location.hash.startsWith('#/utterances')) return 'utterances'
     if (location.hash.startsWith('#/docs')) return 'docs'
     const plugin = location.hash.match(/^#\/plugin\/([a-z0-9-]+)/)
     if (plugin) return `plugin:${plugin[1]}`
@@ -2435,11 +2448,12 @@ export default function App() {
       else if (location.hash.startsWith('#/search')) setView('search')
       else if (location.hash.startsWith('#/plugins')) setView('plugins')
       else if (location.hash.startsWith('#/comms')) setView('comms')
+      else if (location.hash.startsWith('#/utterances')) setView('utterances')
       else if (location.hash.startsWith('#/docs')) setView('docs')
       else {
         const plugin = location.hash.match(/^#\/plugin\/([a-z0-9-]+)/)
         if (plugin) setView(`plugin:${plugin[1]}`)
-        else setView((current) => (current === 'papers' || current === 'search' || current === 'plugins' || current === 'comms' || current === 'docs' || String(current).startsWith('plugin:') ? 'board' : current))
+        else setView((current) => (current === 'papers' || current === 'search' || current === 'plugins' || current === 'comms' || current === 'utterances' || current === 'docs' || String(current).startsWith('plugin:') ? 'board' : current))
       }
     }
     window.addEventListener('hashchange', onHash)
@@ -2450,9 +2464,10 @@ export default function App() {
     else if (next === 'search') history.replaceState(null, '', '#/search')
     else if (next === 'plugins') history.replaceState(null, '', '#/plugins')
     else if (next === 'comms') history.replaceState(null, '', '#/comms')
+    else if (next === 'utterances') history.replaceState(null, '', '#/utterances')
     else if (next === 'docs') history.replaceState(null, '', '#/docs')
     else if (String(next).startsWith('plugin:')) history.replaceState(null, '', `#/plugin/${String(next).slice(7)}`)
-    else if (location.hash.startsWith('#/papers') || location.hash.startsWith('#/search') || location.hash.startsWith('#/plugins') || location.hash.startsWith('#/comms') || location.hash.startsWith('#/docs') || location.hash.startsWith('#/plugin/')) {
+    else if (location.hash.startsWith('#/papers') || location.hash.startsWith('#/search') || location.hash.startsWith('#/plugins') || location.hash.startsWith('#/comms') || location.hash.startsWith('#/utterances') || location.hash.startsWith('#/docs') || location.hash.startsWith('#/plugin/')) {
       history.replaceState(null, '', `${location.pathname}${location.search}`)
     }
     setView(next)
@@ -3173,6 +3188,7 @@ export default function App() {
       {view === 'papers' && <PapersWorkspace />}
       {view === 'plugins' && <PluginStore />}
       {view === 'comms' && <Comms notify={notify} />}
+      {view === 'utterances' && <Utterances notify={notify} onOpenCard={(cid) => { setView('board'); setOpenId(cid) }} />}
       {String(view).startsWith('plugin:') && (
         <PluginSurface surface={pluginSurfaces.find((surface) => `plugin:${surface.id}` === view)} />
       )}
