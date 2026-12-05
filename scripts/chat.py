@@ -24,6 +24,7 @@
 """
 
 import argparse
+import datetime
 import json
 import os
 import sys
@@ -350,6 +351,81 @@ def cmd_channels(a) -> int:
     return EXIT_OK
 
 
+def cmd_export(a) -> int:
+    """把聊天记录导成可提交的 md（运行期状态不进 git，留档要靠这一步）。"""
+    q = "?include_archived=1" if a.include_archived else ""
+    st, chs = call("GET", f"/api/chat/channels{q}")
+    if st != 200:
+        return fail(st, chs)
+    if a.channel:
+        chs = [c for c in chs if c["slug"] == a.channel]
+        if not chs:
+            print(f"频道 '{a.channel}' 不存在", file=sys.stderr)
+            return 2
+
+    total = 0
+    out = []
+    if a.format == "md":
+        stamp = datetime.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M %Z")
+        out.append(f"# 聊天记录导出（{stamp}）")
+        out.append("")
+        out.append(f"来源：`{api_base()}` · 频道 {len(chs)} 个 · 运行期数据在 `.board/comms/`（不进 git），"
+                   f"这份 md 才是留档。")
+        out.append("")
+    for c in chs:
+        st, body = call("GET", f"/api/chat/channels/{c['slug']}/messages?after=0&limit={a.limit}")
+        if st != 200:
+            return fail(st, body)
+        msgs = body.get("messages", [])
+        total += len(msgs)
+        if a.format == "jsonl":
+            for m in msgs:
+                out.append(json.dumps(m, ensure_ascii=False))
+            continue
+        out.append(f"## #{c['slug']}（{c['kind']}{'，已归档' if c.get('archived_at') else ''}）")
+        out.append("")
+        if c.get("topic"):
+            out.append(f"> {c['topic']}")
+            out.append("")
+        if not msgs:
+            out.append("_（空）_")
+            out.append("")
+            continue
+        for m in msgs:
+            out.append(f"- **#{m['seq']} · {m['from']} · {m['kind']} · {m['created_at']}**")
+            out.append("")
+            for line in (m.get("body_md") or "").splitlines() or [""]:
+                out.append(f"  > {line}")
+            refs = m.get("refs") or []
+            if refs:
+                tag = ", ".join(
+                    f"{r['type']} #{r['id']}" + (f"@{r['rev']}" if r.get("rev") is not None else "")
+                    for r in refs)
+                out.append(f"  > refs: {tag}")
+            out.append("")
+    if a.format == "md":
+        st, utt = call("GET", "/api/utterances?limit=200")
+        if st == 200 and utt.get("items"):
+            out += ["## 原话（`H-xxxx`，引用它们的卡靠这份导出留档）", ""]
+            for u in utt["items"]:
+                derived = ", ".join(f"#{d['card']}" for d in (u.get("derived") or [])) or "—"
+                out.append(f"- **{u['id']} · {u['bytes']}B · {u['captured_at']}**")
+                out.append("")
+                for line in (u.get("body") or "").splitlines() or [""]:
+                    out.append(f"  > {line}")
+                out.append(f"  > 派生卡: {derived}")
+                out.append("")
+    text = "\n".join(out).rstrip() + "\n"
+    if a.out:
+        path = Path(a.out)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        print(f"exported {total} 条消息 -> {path}")
+    else:
+        sys.stdout.write(text)
+    return EXIT_OK
+
+
 def cmd_archive(a) -> int:
     """收场：把验收临时频道 / 临时身份归档（历史仍可读，不能再发言）。"""
     if a.channel and a.identity:
@@ -530,6 +606,17 @@ def main() -> int:
                         description="接手一个身份前先读这个，别猜它知道什么、读到哪了。")
     bf.add_argument("handle", help="身份 handle")
     bf.set_defaults(fn=cmd_brief)
+
+    ex = sub.add_parser("export", help="把聊天记录导成可提交的 md",
+                        description="运行期状态在 .board/comms/（gitignore），要留档就导出成 md 再提交。"
+                                    "不带 --channel 则导出所有频道（含已归档）。",
+                        epilog="例：chat.py export --out revision_plan/comms-history/2026-12-05.md")
+    ex.add_argument("--channel", help="只导出这个频道（默认全部）")
+    ex.add_argument("--format", choices=["md", "jsonl"], default="md", help="导出格式（默认 md）")
+    ex.add_argument("--limit", type=int, default=500, help="每个频道最多几条（1..500，默认 500）")
+    ex.add_argument("--out", help="写到文件（默认打到 stdout）")
+    ex.add_argument("--include-archived", action="store_true", help="连归档频道一起导出（默认只导在场频道）")
+    ex.set_defaults(fn=cmd_export)
 
     ar = sub.add_parser("archive", help="收场：归档一个频道或一个身份",
                         description="验收/冒烟造出来的临时频道与临时身份跑完用这个收走。归档 ≠ 删除："

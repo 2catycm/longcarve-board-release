@@ -118,12 +118,23 @@ scripts/chat.py archive --identity probe-a-1796413289   # 验收临时身份
 
 ## 数据存在哪
 
-`<项目>/revision_plan/comms/`：`identities.json`、`channels.json`、`acks.json`、
-`messages/<slug>.jsonl`。纯文件，跟卡片一样可以 `git diff` 看、可以备份。
+`<项目>/.board/comms/`（`gitignore` 掉，可用 `BOARD_COMMS_DIR` 覆盖）：
+`identities.json`、`channels.json`、`acks.json`、`messages/<slug>.jsonl`、
+`utterances.jsonl`。纯文件，仍然可以 `cat`/`grep`/备份，但**它是运行期状态，不进版本库**。
 
-> 已知问题（#101）：这些文件在项目工作区里，人说一句话就多一份 diff。在修之前，
-> 提交代码时请把 `revision_plan/comms/` 的改动单独提交（`Board records: ...`），
-> 不要混进功能提交。
+**为什么搬出来（卡 #101）**：人说一句话工作区就脏五行，提交代码时要么把聊天日志混进去，
+要么永远留着一个脏工作区；两个 agent 同时说话时 git 合并"消息交错"也没有语义。
+搬出来后 `git status --short` 在聊天时保持干净。
+
+**要留档就导出**（导出物才是该提交的东西）：
+
+```bash
+scripts/chat.py export --out revision_plan/comms-history/2026-12-05.md   # 全部频道
+scripts/chat.py export --channel lobby                                   # 只导一个，打到 stdout
+```
+
+> 注意区分：`revision_plan/comms/card_revisions.jsonl` 是**卡片修订史**，属于项目记录，
+> 仍留在版本库里；只有聊天日志搬到了 `.board/comms/`。
 
 ## 还没做的
 

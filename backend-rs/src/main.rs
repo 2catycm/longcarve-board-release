@@ -30,7 +30,8 @@ mod timelines;
 mod utterances;
 mod yamlutil;
 
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::Router;
@@ -54,6 +55,77 @@ pub fn board_dir() -> PathBuf {
     } else {
         std::env::current_dir().unwrap_or(compiled)
     }
+}
+
+/// Agent Channels 运行期状态目录。
+///
+/// 聊天日志每说一句话就变一次，放进 `revision_plan/` 会让工作区永远脏（卡 #101）。
+/// 默认 `<repo>/.board/comms/`，写进 `.gitignore`；要留档用 `chat.py export` 导成 md 再提交。
+/// `BOARD_COMMS_DIR` 可覆盖（测试、独立看板、共享主机各用各的）。
+pub fn comms_dir(root: &Path) -> PathBuf {
+    if let Ok(v) = std::env::var("BOARD_COMMS_DIR") {
+        return PathBuf::from(v);
+    }
+    let dir = root.join(".board").join("comms");
+    migrate_legacy_comms(&root.join("revision_plan").join("comms"), &dir);
+    dir
+}
+
+/// 一次性迁移：老项目把聊天日志写在 `revision_plan/comms/`，升级后搬到新家。
+///
+/// 只搬聊天那一份（identities/channels/acks/messages/utterances），**不搬**
+/// `card_revisions.jsonl`——那是卡片修订史，属于项目记录，留在版本库里。
+/// 目标已存在就跳过，不覆盖任何已有数据。
+fn migrate_legacy_comms(legacy: &Path, target: &Path) {
+    if !legacy.is_dir() || target.exists() {
+        return;
+    }
+    const CHAT_ENTRIES: [&str; 6] = [
+        "identities.json",
+        "channels.json",
+        "acks.json",
+        "messages",
+        "utterances.jsonl",
+        "utterances",
+    ];
+    if let Err(e) = fs::create_dir_all(target) {
+        eprintln!("comms: 建 {} 失败：{e}；继续用旧路径", target.display());
+        return;
+    }
+    for name in CHAT_ENTRIES {
+        let from = legacy.join(name);
+        if from.exists() {
+            let to = target.join(name);
+            let mut ok = false;
+            if from.is_dir() {
+                ok = copy_dir(&from, &to).is_ok();
+            } else {
+                ok = fs::copy(&from, &to).is_ok();
+            }
+            if !ok {
+                eprintln!("comms: 迁移 {} 失败（保留旧文件）", from.display());
+            }
+        }
+    }
+    eprintln!(
+        "comms: 已把聊天日志从 {} 迁到 {}（旧文件未删，确认后 git rm）",
+        legacy.display(),
+        target.display()
+    );
+}
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let dest = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &dest)?;
+        } else {
+            fs::copy(entry.path(), &dest)?;
+        }
+    }
+    Ok(())
 }
 
 /// 论文仓的根。
@@ -135,8 +207,9 @@ async fn main() {
         focus_path,
         ai_commit: Arc::new(ai_commit::AiCommit::new()),
         search: Arc::new(search::Engine::new(&cards_dir)),
-        // Agent Channels 的日志:纯文本,落在 revision_plan/comms/,见 src/comms.rs。
-        comms: Arc::new(comms::CommsStore::new(root.join("revision_plan").join("comms"))),
+        // Agent Channels 的日志:纯文本,但它是**运行期状态**,不该混进版本库(卡 #101):
+        // 默认落 <repo>/.board/comms/(gitignore),可用 BOARD_COMMS_DIR 覆盖。
+        comms: Arc::new(comms::CommsStore::new(comms_dir(&root))),
         // 卡片修订史与 stale 判定,见 src/revisions.rs。
         revisions: Arc::new(revisions::RevisionStore::new(root.clone())),
     });

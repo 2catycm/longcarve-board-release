@@ -171,9 +171,10 @@ mtime 原样复原(等长改写 size 也不变),少了它索引会永久停在�
 
 设计见论文仓 `design/agent-channels.md`。**聊天永不 binding，卡片永远 binding**：
 频道里的消息是日志，决定必须落成卡片修订。存储不用数据库，落在
-`<repo_root>/revision_plan/comms/`：`identities.json`、`channels.json`、
-`messages/<slug>.jsonl`（一频道一追加日志，一行一条）、`acks.json`。
-频道内 `seq` 由后端单写者分配（无空洞）。
+`<repo_root>/.board/comms/`（运行期状态，gitignore；`BOARD_COMMS_DIR` 可覆盖）：
+`identities.json`、`channels.json`、`messages/<slug>.jsonl`（一频道一追加日志，一行一条）、
+`acks.json`、`utterances.jsonl`。频道内 `seq` 由后端单写者分配（无空洞）。
+要留档用 `scripts/chat.py export --out <file.md>`，提交导出物而不是运行期日志。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
