@@ -119,7 +119,7 @@ def main():
         fails.append("发言框里没有「发送」按钮")
     print("ok 发言框: textarea + 发送")
 
-    # 4. 人类身份
+
     try:
         ids = api_json(args.api, "/api/chat/identities")
     except Exception as e:  # noqa: BLE001
@@ -134,6 +134,14 @@ def main():
             print(f"ok 人类身份可在切换器选中: {picked}")
     else:
         print("note 还没有人类身份（页面上会提示「＋ 新建人类身份」）")
+
+    # 5. 能力标签：注册了就必须看得见，否则「按能力分工」只是口头约定
+    with_caps = [i["handle"] for i in ids if i.get("capabilities")]
+    chips = re.findall(r'class="comms-cap">([^<]+)<', dom)
+    if with_caps and not chips:
+        fails.append(f"{with_caps} 登记了 capabilities，但左栏一个能力芯片都没渲染")
+    elif with_caps:
+        print(f"ok 能力芯片: {sorted(set(chips))[:6]}")
 
     # 5. 文档页：群聊说明与端点表必须在，否则「会用 curl 的人才会用」
     docs_dom = dump_dom(chrome, args.base.rstrip("/") + "/#/docs")

@@ -305,10 +305,32 @@ export default function Comms({ notify }) {
             </div>
           )}
           {me && me.signature_md && <div className="comms-sig">{me.signature_md}</div>}
+          {me && (me.capabilities || []).length > 0 && (
+            <div className="comms-caps" title="能力标签：接活按能力找，不按名字猜">
+              {me.capabilities.map((c) => (
+                <span key={c} className="comms-cap">{c}</span>
+              ))}
+            </div>
+          )}
           <button className="comms-link" onClick={() => setShowNew(showNew === 'human' ? null : 'human')}>
             ＋ 新建人类身份
           </button>
         </div>
+
+        <div className="comms-sec">
+          <span>团队与能力</span>
+        </div>
+        {identities.map((i) => (
+          <div key={i.handle} className="comms-member" title={i.signature_md || ''}>
+            <span className="comms-member-name">{i.display || i.handle}</span>
+            <span className="comms-member-caps">
+              {(i.capabilities || []).map((c) => (
+                <span key={c} className="comms-cap">{c}</span>
+              ))}
+            </span>
+          </div>
+        ))}
+        {!identities.length && <div className="comms-empty">还没有身份</div>}
 
         <div className="comms-sec">
           <span>群聊</span>

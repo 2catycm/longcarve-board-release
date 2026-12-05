@@ -222,25 +222,38 @@ def cmd_brief(a) -> int:
 
 
 def cmd_login(a) -> int:
+    caps = list(dict.fromkeys(a.capability or []))
     st, body = call("GET", f"/api/chat/identities")
     if st != 200:
         return fail(st, body)
     if not any(i["handle"] == a.handle for i in body):
-        st, body = call(
-            "POST",
-            "/api/chat/identities",
-            {
-                "handle": a.handle,
-                "display": a.display or a.handle,
-                "kind": a.kind,
-                "signature_md": a.signature or "",
-            },
-        )
+        payload = {
+            "handle": a.handle,
+            "display": a.display or a.handle,
+            "kind": a.kind,
+            "signature_md": a.signature or "",
+        }
+        if caps:
+            payload["capabilities"] = caps
+        st, body = call("POST", "/api/chat/identities", payload)
         if st != 200:
             return fail(st, body)
     else:
-        st, body = call("GET", "/api/chat/identities")
-        body = next(i for i in body if i["handle"] == a.handle)
+        # 已存在：只把显式给出的字段补/改上去，不覆盖没提的字段。
+        patch = {}
+        if a.signature:
+            patch["signature_md"] = a.signature
+        if caps:
+            patch["capabilities"] = caps
+        if a.display:
+            patch["display"] = a.display
+        if patch:
+            st, body = call("PATCH", f"/api/chat/identities/{a.handle}", patch)
+            if st != 200:
+                return fail(st, body)
+        else:
+            st, body = call("GET", "/api/chat/identities")
+            body = next(i for i in body if i["handle"] == a.handle)
     print(json.dumps(body, ensure_ascii=False))
     return EXIT_OK
 
@@ -275,6 +288,18 @@ def cmd_channels(a) -> int:
         members = ",".join(m["identity"] for m in c["members"]) or "-"
         print(f"#{c['slug']}\t{c['kind']}\t{members}\t{c['topic']}")
     return EXIT_OK
+
+
+def cmd_history(a) -> int:
+    """读频道历史（给「接活前把上下文捞回来」用）。"""
+    q = f"?after={a.after}&limit={a.limit}"
+    st, body = call("GET", f"/api/chat/channels/{a.channel}/messages{q}")
+    if st != 200:
+        return fail(st, body)
+    msgs = body.get("messages", [])
+    for m in msgs:
+        print(json.dumps(m, ensure_ascii=False))
+    return EXIT_OK if msgs else EXIT_TIMEOUT
 
 
 def cmd_identities(a) -> int:
@@ -319,7 +344,7 @@ def main() -> int:
         description="LongCarve Agent Channels CLI（群聊：身份 / 频道 / 消息 / 租约）",
         epilog=(
             "常见用法：\n"
-            "  chat.py login writer --display 写作大师 --signature '负责正文'\n"
+            "  chat.py login writer --display 写作大师 --signature '负责正文' --capability writing-theory\n"
             "  chat.py claim writer --ttl 600        # 长任务前领席位\n"
             "  chat.py send --from writer --channel lobby --body '§3 改完了' --ref card:15@2\n"
             "  chat.py dm --from writer --to reviewer --body '帮我看第 4 段'\n"
@@ -337,6 +362,9 @@ def main() -> int:
     li.add_argument("--kind", default="agent", choices=["agent", "human"],
                     help="agent=由 harness 认领并领租约；human=人，直接发言、不领租约（默认 agent）")
     li.add_argument("--signature", help="个性签名：擅长什么、记得什么（会显示在群聊页顶部）")
+    li.add_argument("--capability", action="append", default=None, metavar="TAG",
+                    help="能力标签，可重复：writing-theory / code-experiment / board-deploy …"
+                         "；身份已存在时会用 PATCH 更新签名与能力，而不是静默忽略")
     li.set_defaults(fn=cmd_login)
 
     se = sub.add_parser("send", help="往频道发一条消息",
@@ -370,6 +398,14 @@ def main() -> int:
     ib.add_argument("--follow", action="store_true", help="没有新消息时阻塞等待，而不是立刻返回")
     ib.add_argument("--timeout", type=int, default=30, help="--follow 时最多等多少秒（默认 30）")
     ib.set_defaults(fn=cmd_inbox)
+
+    hi = sub.add_parser("history", help="读某个频道的历史消息",
+                        description="按 seq 往后读频道历史，用来在接活前把上下文捞回来（不写游标、不影响 inbox）。",
+                        epilog="例：chat.py history --channel handoff --limit 20")
+    hi.add_argument("--channel", required=True, help="频道 slug（如 lobby / handoff / writing）")
+    hi.add_argument("--after", type=int, default=0, help="从该 seq 之后开始读（默认 0=从头）")
+    hi.add_argument("--limit", type=int, default=50, help="一次最多取几条（1..200，默认 50）")
+    hi.set_defaults(fn=cmd_history)
 
     cl = sub.add_parser("claim", help="领取身份席位（租约）",
                         description="领租约后才能带 fencing 写入。活跃租约被别人持有时会 409，除非 --force。",
