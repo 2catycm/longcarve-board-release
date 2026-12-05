@@ -9,6 +9,7 @@
 
 用法：
   python3 scripts/comms_ui_smoke.py [--base http://127.0.0.1:5210] [--api http://127.0.0.1:8810]
+                                      [--chrome /path/to/chrome]
 
 退出码 0=全过，1=有断言失败，2=环境缺失（没有 chrome / 页面打不开）。
 """
@@ -26,13 +27,28 @@ CHROME_CANDIDATES = [
     "google-chrome-stable",
     "chromium",
     "chromium-browser",
+    "chrome",
+]
+
+# macOS 上 Chrome 不在 PATH 里，只按命令名找会静默 SKIP，冒烟等于没跑。
+CHROME_APP_PATHS = [
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+    "/snap/bin/chromium",
 ]
 
 
-def find_chrome():
+def find_chrome(override=None):
+    if override:
+        return override if os.path.exists(override) else None
     for name in CHROME_CANDIDATES:
         p = shutil.which(name)
         if p:
+            return p
+    for p in CHROME_APP_PATHS:
+        if os.path.exists(p):
             return p
     return None
 
@@ -55,11 +71,20 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", default=os.environ.get("COMMS_UI_BASE", "http://127.0.0.1:5210"))
     ap.add_argument("--api", default=os.environ.get("COMMS_API_BASE", "http://127.0.0.1:8810"))
+    ap.add_argument(
+        "--chrome",
+        default=os.environ.get("COMMS_CHROME"),
+        help="Chrome/Chromium 可执行文件路径；不填则按 PATH 与常见 App 路径找",
+    )
     args = ap.parse_args()
 
-    chrome = find_chrome()
+    chrome = find_chrome(args.chrome)
     if not chrome:
-        print("SKIP: 找不到 chrome/chromium，无法做 DOM 断言", file=sys.stderr)
+        print(
+            "SKIP: 找不到 chrome/chromium，无法做 DOM 断言；"
+            "可用 --chrome 指定，例如 --chrome \"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\"",
+            file=sys.stderr,
+        )
         return 2
 
     url = args.base.rstrip("/") + "/#/comms"
