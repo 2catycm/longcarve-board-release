@@ -157,6 +157,8 @@ def cmd_next(a) -> None:
     d = get(f"/api/next?{urllib.parse.urlencode(p)}")
     for c in d.get("items", []):
         print(line(c))
+    if not d.get("items") and d.get("dev_available"):
+        print(f"注: 还有 {d['dev_available']} 张 dev 卡在队列里（去掉 include_dev=0 才看得到）")
     if d.get("note"):
         print(f"注: {d['note']}")
 

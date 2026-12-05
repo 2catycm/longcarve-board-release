@@ -289,6 +289,7 @@ pub fn compute_next(
 ) -> Json {
     let mut candidates: Vec<Json> = Vec::new();
     let mut blocked_count = 0i64;
+    let mut dev_available = 0i64;
     for id in &snap.order {
         let a = card_to_api(snap.cards[id].as_ref(), snap, cards_dir);
         if jstr(&a["status"]).unwrap_or("") != "todo" {
@@ -296,9 +297,6 @@ pub fn compute_next(
         }
         // 知识文档(kind=doc)不是任务,永不进入待办队列
         if a["kind"] == json!("doc") {
-            continue;
-        }
-        if a["kind"] != json!("paper") && !include_dev {
             continue;
         }
         let blockers: Vec<i64> = a["depends_on"]
@@ -313,6 +311,17 @@ pub fn compute_next(
         if !blockers.is_empty() {
             blocked_count += 1;
             continue;
+        }
+        // 非论文卡(dev/decide/experiment 等)默认进队列:这个看板本来就是给自己
+        // 开发用的,把主要产出藏在一个要显式开关才可见的视图里是错误默认值。
+        // include_dev=0 时只隐藏展示,仍把它计入 dev_available(可领的 dev 卡数),
+        // 避免调用方把 0 读成"没活干"。被依赖挡住的不算可领,不计入。
+        let is_dev = a["kind"] != json!("paper");
+        if is_dev {
+            dev_available += 1;
+            if !include_dev {
+                continue;
+            }
         }
         candidates.push(json!({
             "id": a["id"], "title": a["title"], "status": a["status"],
@@ -353,6 +362,7 @@ pub fn compute_next(
     json!({
         "items": items,
         "total_available": total_available,
+        "dev_available": dev_available,
         "blocked_todo": blocked_count,
         "wip": {"doing": doing, "limit": wip_limit, "exceeded": doing > wip_limit},
     })
@@ -501,6 +511,14 @@ pub fn flag(q: &HashMap<String, String>, k: &str) -> bool {
     }
 }
 
+/// 同上,但**没传**时用调用方给的默认值:布尔开关不该一律 default false。
+pub fn flag_default(q: &HashMap<String, String>, k: &str, def: bool) -> bool {
+    match q.get(k) {
+        None => def,
+        Some(v) => matches!(v.to_lowercase().as_str(), "1" | "true" | "yes" | "on"),
+    }
+}
+
 pub fn groups_of(apis: &[Json]) -> Vec<String> {
     let mut set: Vec<String> = apis
         .iter()
@@ -512,3 +530,82 @@ pub fn groups_of(apis: &[Json]) -> Vec<String> {
 }
 
 pub fn _unused(_s: &Store) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    fn card(id: i64, kind: &str, status: &str, deps: &[i64]) -> Arc<Card> {
+        let mut meta = serde_yaml::Mapping::new();
+        meta.insert(Yaml::String("kind".into()), Yaml::String(kind.into()));
+        meta.insert(Yaml::String("status".into()), Yaml::String(status.into()));
+        meta.insert(Yaml::String("title".into()), Yaml::String(format!("card {id}")));
+        meta.insert(Yaml::String("priority".into()), Yaml::String("P2".into()));
+        if !deps.is_empty() {
+            meta.insert(
+                Yaml::String("depends_on".into()),
+                Yaml::Sequence(deps.iter().map(|d| Yaml::Number((*d).into())).collect()),
+            );
+        }
+        Arc::new(Card {
+            id,
+            meta,
+            body: String::new(),
+            path: PathBuf::from(format!("/tmp/cards/{id}.md")),
+        })
+    }
+
+    fn snap(cards: Vec<Arc<Card>>) -> Snapshot {
+        let mut map = HashMap::new();
+        for c in cards {
+            map.insert(c.id, c);
+        }
+        let order = map.keys().copied().collect();
+        Snapshot {
+            cards: map,
+            order,
+            children: HashMap::new(),
+            blocks: HashMap::new(),
+            problems: vec![],
+            conflicts: HashMap::new(),
+            fingerprint: String::new(),
+        }
+    }
+
+    /// 卡 #100:默认视图必须把 dev 卡推出来;显式 include_dev=0 时仍要报 dev_available,
+    /// 不能用一个 0 让调用方以为"没活干"。
+    #[test]
+    fn next_includes_dev_by_default_and_reports_hidden_count() {
+        let s = snap(vec![
+            card(1, "paper", "todo", &[]),
+            card(2, "dev", "todo", &[]),
+            card(3, "dev", "todo", &[4]),
+            card(4, "dev", "todo", &[]),
+        ]);
+        let dir = std::path::Path::new("/tmp/cards");
+
+        let on = compute_next(&s, dir, 10, 2, true, &[]);
+        assert_eq!(on["dev_available"], json!(2), "被依赖挡住的 dev 卡不算可领");
+        let ids: Vec<i64> = on["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_i64().unwrap())
+            .collect();
+        assert!(ids.contains(&2) && ids.contains(&4) && ids.contains(&1));
+        assert!(!ids.contains(&3), "被依赖挡住的卡不该进队列: {ids:?}");
+
+        let off = compute_next(&s, dir, 10, 2, false, &[]);
+        assert_eq!(off["dev_available"], json!(2));
+        assert_eq!(off["total_available"], json!(1), "include_dev=0 只剩论文卡");
+        let ids: Vec<i64> = off["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(ids, vec![1]);
+    }
+}

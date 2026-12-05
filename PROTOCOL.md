@@ -139,7 +139,7 @@ cat <cards_dir>/00_advisor/158_*.md # 读一张卡
 | DELETE | `/api/issues/{id}/commits/{sha}` | 取消回链;可加 `?repo=<挂载点>` 只解除某个仓的那条 |
 | GET | `/api/board` | 看板配置与说明(读 `BOARD.md`) |
 | GET | `/api/groups` | 所有批次目录 |
-| GET | `/api/next` | 可执行的 todo 卡(排除未完成依赖),返回 WIP 数量与超限提示;按 `due_at`/`due` 排序;参数 `limit`、`wip_limit` |
+| GET | `/api/next` | 可执行的 todo 卡(排除未完成依赖),**默认含 dev 卡**;返回 WIP 数量与超限提示、`dev_available`(队列里 dev 卡总数);按 `due_at`/`due` 排序;参数 `limit`、`wip_limit`、`include_dev`(默认 1,`0` 只看论文卡) |
 | GET | `/api/stats` | 进度统计(含 by_group、by_milestone、overdue;`active`=忽略 deferred/cancelled 的分母);`broken_cards` 列出扫描时被跳过的文件 |
 | GET | `/api/labels` | 手稿编号表 `label -> 编号`(读 `<repo_root>/output/label_numbers.json`);没编译过就 404 |
 | GET/POST | `/api/timelines` | 大会/期限时间线列表与新建 |
@@ -390,7 +390,9 @@ Agent 可用 `.claude/skills/revision-board-cards/board_card.py review ...` 走�
 - `milestone`、`due` 和 `due_at` 均可选;`due` 必须是 `YYYY-MM-DD`,`due_at`
   必须是带时区的 ISO datetime。`/api/stats` 按 milestone 汇总 total/done/open,
   并按 `due_at`(回退 `due`)把已过期且仍为 todo/doing 的卡计入 overdue。
-- `/api/next` 只返回 todo 且全部依赖已 done 的卡。有 `due_at`/`due` 的卡优先,
+- `/api/next` 只返回 todo 且全部依赖已 done 的卡,**默认把 dev 卡也推出来**(这个看板的主要产出就是
+  体验修复卡;只出 paper 会让「可领队列」长期显示 0 张)。要看纯论文队列传 `include_dev=0`,
+  此时返回值仍带 `dev_available`(= 被隐藏的 dev 卡数),不会把「有活」误报成「没活」。有 `due_at`/`due` 的卡优先,
   依次按精确截止时间、group、priority、order、id 排序。WIP 超限只提示,不阻止领任务。
 - 卡片文件在 git 里,状态变更随论文改动一起 commit,历史可追溯。
 - 手工编辑 frontmatter 时保证 YAML 合法、枚举值合法;`id` 不许改。

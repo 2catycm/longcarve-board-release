@@ -1645,7 +1645,9 @@ pub async fn next_issues(
     if wip_limit < 1 || wip_limit > 20 {
         return Err(AppError::new(422, "wip_limit must be within 1..20"));
     }
-    let include_dev = api::flag(&q, "include_dev");
+    // 默认就把 dev 卡推出来:定时任务的第一条指令是「curl /api/next 看可领卡片」,
+    // 默认视图若只出 paper,队列会长期显示 0 张而实际有几十张在等(卡 #100)。
+    let include_dev = api::flag_default(&q, "include_dev", true);
     let snap = state.store.snapshot();
     // 同优先级同截止时按什么顺序推 —— BOARD.md 的 origin_priority(没配就用默认顺序)
     let prio = board::load(&state.store.cards_dir).origin_priority;
